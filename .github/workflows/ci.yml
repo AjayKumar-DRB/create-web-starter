@@ -23,8 +23,8 @@ jobs:
           cache: pnpm
       - run: npm install -g vite-plus
       - run: pnpm install --frozen-lockfile
-      - run: vp check
       - run: pnpm build
+      - run: vp check
       - run: pnpm test
       - run: pnpm test:matrix
 
@@ -44,16 +44,18 @@ jobs:
       - run: pnpm build
       - name: Pack and test standalone npm tarball on Linux
         run: |
-          cd packages/cli
-          TGZ=$(npm pack)
           TMP=$(mktemp -d)
+          (cd packages/cli && npm pack --pack-destination "$TMP")
           cd "$TMP"
           npm init -y
-          npm install "$OLDPWD/$TGZ"
-          npx create-web-starter --help
-          npx create-web-starter --version
-          npx create-web-starter linux-smoke -b express -d postgres --no-redis --no-install
-          grep -R "catalog:" node_modules/create-web-starter/package.json && exit 1 || true
+          npm install "$TMP"/create-web-starter-*.tgz
+          ./node_modules/.bin/create-web-starter --help
+          ./node_modules/.bin/create-web-starter --version
+          ./node_modules/.bin/create-web-starter linux-smoke -b express -d postgres --no-redis --no-install
+          if grep -q '"catalog:"' node_modules/create-web-starter/package.json; then
+            echo "Found unresolved catalog: dependency in packed package.json"
+            exit 1
+          fi
           cd linux-smoke
           pnpm install
           pnpm build
