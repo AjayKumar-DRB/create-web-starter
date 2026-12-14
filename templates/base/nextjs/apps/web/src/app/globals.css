@@ -1,0 +1,92 @@
+@import 'tailwindcss';
+
+:root {
+  --ds-color-primary: #5e6ad2;
+  --ds-color-primary-foreground: #ffffff;
+  --ds-color-secondary: #ecebff;
+  --ds-color-secondary-foreground: #000000;
+  --ds-color-accent: #5e6ad2;
+  --ds-color-accent-foreground: #ffffff;
+  --ds-color-background: #ffffff;
+  --ds-color-foreground: #101014;
+  --ds-color-surface: #fafafb;
+  --ds-color-card: #ffffff;
+  --ds-color-border: #e8e8ec;
+  --ds-color-muted: #f1f1f4;
+  --ds-color-success: #178a4c;
+  --ds-color-success-foreground: #ffffff;
+  --ds-color-warning: #b7791f;
+  --ds-color-warning-foreground: #000000;
+  --ds-color-error: #d13438;
+  --ds-color-error-foreground: #ffffff;
+  --ds-button-bg: #5e6ad2;
+  --ds-button-fg: #ffffff;
+  --ds-button-border: #5e6ad2;
+  --ds-card-bg: #ffffff;
+  --ds-card-border: #e8e8ec;
+  --ds-card-shadow: none;
+  --ds-input-bg: #ffffff;
+  --ds-input-border: #e8e8ec;
+  --ds-font-primary: var(--font-space-grotesk), system-ui, sans-serif;
+  --ds-font-secondary: var(--font-ibm-plex-mono), ui-monospace, monospace;
+  --ds-text-base: 16px;
+  --ds-heading-scale: 1.25;
+  --ds-heading-weight: 500;
+  --ds-body-weight: 400;
+  --ds-line-height: 1.5;
+  --ds-radius-default: 6px;
+  --ds-radius-button: 6px;
+  --ds-radius-card: 10px;
+  --ds-radius-input: 6px;
+  --ds-space-unit: 4px;
+  --ds-container-width: 1160px;
+  --ds-shadow-card: none;
+}
+
+@theme inline {
+  --color-primary: var(--ds-color-primary);
+  --color-secondary: var(--ds-color-secondary);
+  --color-accent: var(--ds-color-accent);
+  --color-background: var(--ds-color-background);
+  --color-foreground: var(--ds-color-foreground);
+  --color-surface: var(--ds-color-surface);
+  --color-card: var(--ds-color-card);
+  --color-border: var(--ds-color-border);
+  --color-muted: var(--ds-color-muted);
+  --color-success: var(--ds-color-success);
+  --color-warning: var(--ds-color-warning);
+  --color-error: var(--ds-color-error);
+  --font-sans: var(--ds-font-primary);
+  --font-mono: var(--ds-font-secondary);
+  --radius-md: var(--ds-radius-default);
+  --radius-lg: var(--ds-radius-card);
+}
+
+html,
+body {
+  background-color: var(--ds-color-surface);
+  color: var(--ds-color-foreground);
+  font-family: var(--ds-font-primary);
+  font-size: var(--ds-text-base);
+  font-weight: var(--ds-body-weight);
+  line-height: var(--ds-line-height);
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  h1 {
+    font-size: calc(var(--ds-text-base) * var(--ds-heading-scale) * var(--ds-heading-scale));
+    font-weight: var(--ds-heading-weight);
+    line-height: 1.2;
+  }
+  h2 {
+    font-size: calc(var(--ds-text-base) * var(--ds-heading-scale));
+    font-weight: var(--ds-heading-weight);
+    line-height: 1.25;
+  }
+  h3 {
+    font-size: calc(var(--ds-text-base) * 1.125);
+    font-weight: var(--ds-heading-weight);
+    line-height: 1.3;
+  }
+}

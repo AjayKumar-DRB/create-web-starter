@@ -1,0 +1,96 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_THEME_CONFIG } from '{{PROJECT_SCOPE}}/validation';
+import { Button } from '@/components/ui/primitives';
+import { getContrastRatio, getWcagContrastForeground } from '@/lib/theme-css';
+import { ThemeProvider } from '@/providers/theme-provider';
+import { ThemeEditor } from './theme-editor';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+}));
+
+vi.mock('@/providers/auth-provider', () => ({
+  useAuth: () => ({
+    user: {
+      id: 'u1',
+      email: 'admin@example.com',
+      name: 'Admin',
+      role: 'ADMIN',
+      createdAt: new Date().toISOString(),
+    },
+    loading: false,
+    setSession: vi.fn(),
+    refresh: vi.fn(),
+    logout: vi.fn(),
+  }),
+}));
+
+describe('WCAG 2.1 contrast calculation', () => {
+  it('guarantees >= 4.5:1 AA normal-text contrast across light, dark, medium, saturated, and custom colors', () => {
+    const samples = [
+      '#ffffff', // pure white
+      '#fef9c3', // very light yellow
+      '#f1f5f9', // very light slate
+      '#000000', // pure black
+      '#09090b', // very dark zinc
+      '#1e1b4b', // saturated dark indigo
+      '#7f1d1d', // saturated dark red
+      '#808080', // medium gray
+      '#767676', // WCAG midpoint gray
+      '#00ff88', // saturated bright green
+      '#ffea00', // saturated bright yellow
+      '#5e6ad2', // Basis primary
+      '#2563eb', // Slate primary
+      '#f59e0b', // custom amber
+      '#ec4899', // custom pink
+    ];
+
+    for (const bg of samples) {
+      const fg = getWcagContrastForeground(bg);
+      expect(['#000000', '#ffffff']).toContain(fg);
+      const ratio = getContrastRatio(bg, fg);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+
+    expect(getWcagContrastForeground('#fef08a')).toBe('#000000');
+    expect(getWcagContrastForeground('#1e1b4b')).toBe('#ffffff');
+  });
+});
+
+describe('ThemeEditor', () => {
+  it('updates colors, WCAG button foreground, typography, and layout controls in CSS custom properties', () => {
+    render(
+      <ThemeProvider initialTheme={DEFAULT_THEME_CONFIG} initialMode="light">
+        <ThemeEditor />
+        <Button type="button">Contrast Button</Button>
+      </ThemeProvider>
+    );
+
+    const primaryInput = screen.getByLabelText('Primary color');
+    fireEvent.change(primaryInput, { target: { value: '#fef08a' } });
+
+    expect(document.documentElement.style.getPropertyValue('--ds-color-primary')).toBe('#fef08a');
+    expect(document.documentElement.style.getPropertyValue('--ds-color-primary-foreground')).toBe(
+      '#000000'
+    );
+    expect(document.documentElement.style.getPropertyValue('--ds-button-fg')).toBe('#000000');
+
+    // Heading scale, spacing unit, button/input/card styles
+    fireEvent.change(screen.getByLabelText('Heading scale'), { target: { value: '1.4' } });
+    expect(document.documentElement.style.getPropertyValue('--ds-heading-scale')).toBe('1.4');
+
+    fireEvent.change(screen.getByLabelText('Spacing unit'), { target: { value: '6' } });
+    expect(document.documentElement.style.getPropertyValue('--ds-space-unit')).toBe('6px');
+
+    fireEvent.change(screen.getByLabelText('Button style'), { target: { value: 'outline' } });
+    expect(document.documentElement.getAttribute('data-button-style')).toBe('outline');
+    expect(document.documentElement.style.getPropertyValue('--ds-button-bg')).toBe('transparent');
+
+    fireEvent.click(screen.getByRole('button', { name: 'slate' }));
+    expect(document.documentElement.style.getPropertyValue('--ds-color-primary')).toBe('#2563eb');
+    expect(document.documentElement.style.getPropertyValue('--ds-color-primary-foreground')).toBe(
+      '#ffffff'
+    );
+  });
+});

@@ -1,0 +1,73 @@
+import { DM_Sans, IBM_Plex_Mono, Inter, JetBrains_Mono, Space_Grotesk } from 'next/font/google';
+import type { FontFamilyKey } from '{{PROJECT_SCOPE}}/validation';
+
+export const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-space-grotesk',
+  display: 'swap',
+});
+
+export const inter = Inter({
+  subsets: ['latin'],
+  variable: '--font-inter',
+  display: 'swap',
+});
+
+export const dmSans = DM_Sans({
+  subsets: ['latin'],
+  variable: '--font-dm-sans',
+  display: 'swap',
+});
+
+export const ibmPlexMono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500'],
+  variable: '--font-ibm-plex-mono',
+  display: 'swap',
+});
+
+export const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  variable: '--font-jetbrains-mono',
+  display: 'swap',
+});
+
+export const FONT_VARIABLE_CLASSES = [
+  spaceGrotesk.variable,
+  inter.variable,
+  dmSans.variable,
+  ibmPlexMono.variable,
+  jetbrainsMono.variable,
+].join(' ');
+
+export const FONT_CATALOG: Record<
+  FontFamilyKey,
+  { label: string; cssValue: string; kind: 'sans' | 'mono' }
+> = {
+  'space-grotesk': {
+    label: 'Space Grotesk',
+    cssValue: 'var(--font-space-grotesk), system-ui, sans-serif',
+    kind: 'sans',
+  },
+  inter: {
+    label: 'Inter',
+    cssValue: 'var(--font-inter), system-ui, sans-serif',
+    kind: 'sans',
+  },
+  'dm-sans': {
+    label: 'DM Sans',
+    cssValue: 'var(--font-dm-sans), system-ui, sans-serif',
+    kind: 'sans',
+  },
+  'ibm-plex-mono': {
+    label: 'IBM Plex Mono',
+    cssValue: 'var(--font-ibm-plex-mono), ui-monospace, monospace',
+    kind: 'mono',
+  },
+  'jetbrains-mono': {
+    label: 'JetBrains Mono',
+    cssValue: 'var(--font-jetbrains-mono), ui-monospace, monospace',
+    kind: 'mono',
+  },
+};

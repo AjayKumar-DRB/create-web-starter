@@ -1,0 +1,122 @@
+import { Redis } from 'ioredis';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+
+export type RedisConnectionState = 'connecting' | 'ready' | 'reconnecting' | 'disconnected';
+
+let client: Redis | null = null;
+let connectionState: RedisConnectionState = 'disconnected';
+
+function logRedisEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  extra?: Record<string, unknown>
+) {
+  const payload = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    component: 'redis',
+    event,
+    state: connectionState,
+    ...extra,
+  });
+  if (level === 'error') console.error(payload);
+  else if (level === 'warn') console.warn(payload);
+  else console.info(payload);
+}
+
+export function getRedisConnectionState(): RedisConnectionState {
+  return connectionState;
+}
+
+export function getRedisClient(): Redis {
+  if (client) return client;
+  const env = loadEnv();
+  if (!env.REDIS_URL) {
+    throw new Error('REDIS_URL environment variable is required when Redis is enabled.');
+  }
+
+  connectionState = 'connecting';
+  client = new Redis(env.REDIS_URL, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    enableReadyCheck: true,
+    enableOfflineQueue: false,
+    connectTimeout: 2000,
+    retryStrategy(times) {
+      // Bounded exponential backoff up to 5s per attempt
+      return Math.min(200 * 2 ** Math.min(times - 1, 5), 5000);
+    },
+  });
+
+  client.on('ready', () => {
+    const recovered = connectionState === 'reconnecting' || connectionState === 'disconnected';
+    connectionState = 'ready';
+    if (recovered) {
+      logRedisEvent('info', 'redis_connected');
+    }
+  });
+
+  client.on('reconnecting', (delayMs: number) => {
+    connectionState = 'reconnecting';
+    logRedisEvent('warn', 'redis_reconnecting', { delayMs });
+  });
+
+  client.on('close', () => {
+    if (connectionState !== 'reconnecting') {
+      connectionState = 'disconnected';
+    }
+  });
+
+  client.on('error', (err) => {
+    if (connectionState === 'ready') {
+      connectionState = 'reconnecting';
+    }
+    logRedisEvent('warn', 'redis_error', { message: err.message });
+  });
+
+  return client;
+}
+
+/**
+ * Initiates a non-blocking Redis connection so backend startup never crashes or hangs
+ * if Redis is temporarily unavailable.
+ */
+export function initRedisNonBlocking(): void {
+  const env = loadEnv();
+  if (!env.REDIS_URL) {
+    logRedisEvent('warn', 'redis_missing_url');
+    return;
+  }
+  const redis = getRedisClient();
+  if (redis.status === 'wait') {
+    void redis.connect().catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      logRedisEvent('warn', 'redis_initial_connect_degraded', { message: msg });
+    });
+  }
+}
+
+export async function disconnectRedis(): Promise<void> {
+  if (client) {
+    await client.quit().catch(() => {
+      client?.disconnect();
+    });
+    client = null;
+  }
+  connectionState = 'disconnected';
+}
+
+export async function checkRedisHealth(): Promise<'up' | 'down'> {
+  try {
+    const redis = getRedisClient();
+    if (redis.status === 'wait') {
+      await redis.connect();
+    }
+    if (redis.status !== 'ready') {
+      return 'down';
+    }
+    const pong = await redis.ping();
+    return pong === 'PONG' ? 'up' : 'down';
+  } catch {
+    return 'down';
+  }
+}

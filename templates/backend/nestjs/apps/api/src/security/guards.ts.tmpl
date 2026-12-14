@@ -1,0 +1,97 @@
+import {
+  type CanActivate,
+  type ExecutionContext,
+  Inject,
+  Injectable,
+  SetMetadata,
+  createParamDecorator,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Request } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  type AuthService,
+  CSRF_HEADER_NAME,
+  ForbiddenError,
+  SESSION_COOKIE_NAME,
+  validateMutationOriginAndFetchMetadata,
+  verifyCsrfTokenConstantTime,
+} from '{{PROJECT_SCOPE}}/core';
+import type { UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';
+import { TOKENS } from '../common/tokens.js';
+
+export interface NestAuthenticatedRequest extends Request {
+  auth?: {
+    user: UserDto;
+    csrfToken: string;
+  };
+}
+
+export const ROLES_KEY = 'required_roles';
+export const Roles = (...roles: UserRole[]) => SetMetadata(ROLES_KEY, roles);
+
+export const CurrentAuth = createParamDecorator((_data: unknown, ctx: ExecutionContext) => {
+  const req = ctx.switchToHttp().getRequest<NestAuthenticatedRequest>();
+  return req.auth!;
+});
+
+@Injectable()
+export class CsrfAndOriginGuard implements CanActivate {
+  constructor(@Inject(TOKENS.APP_ENV) private readonly env: AppEnv) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<NestAuthenticatedRequest>();
+    validateMutationOriginAndFetchMetadata(this.env, {
+      method: req.method,
+      secFetchSite: req.get('sec-fetch-site'),
+      origin: req.get('origin'),
+      referer: req.get('referer'),
+    });
+    return true;
+  }
+}
+
+@Injectable()
+export class SessionAuthGuard implements CanActivate {
+  constructor(
+    @Inject(TOKENS.AUTH_SERVICE) private readonly authService: AuthService,
+    @Inject(TOKENS.APP_ENV) private readonly env: AppEnv
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<NestAuthenticatedRequest>();
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const rawToken = cookies?.[SESSION_COOKIE_NAME] ?? '';
+    const session = await this.authService.validateSession(rawToken);
+    req.auth = session;
+
+    const method = req.method.toUpperCase();
+    if (
+      this.env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(method)
+    ) {
+      verifyCsrfTokenConstantTime(session.csrfToken, req.get(CSRF_HEADER_NAME));
+    }
+    return true;
+  }
+}
+
+@Injectable()
+export class RolesGuard implements CanActivate {
+  constructor(@Inject(Reflector) private readonly reflector: Reflector) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const requiredRoles = this.reflector.getAllAndOverride<UserRole[] | undefined>(ROLES_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (!requiredRoles || requiredRoles.length === 0) {
+      return true;
+    }
+    const req = context.switchToHttp().getRequest<NestAuthenticatedRequest>();
+    if (!req.auth || !requiredRoles.includes(req.auth.user.role)) {
+      throw new ForbiddenError(`Requires role: ${requiredRoles.join(', ')}`);
+    }
+    return true;
+  }
+}

@@ -1,0 +1,48 @@
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Pool } from 'pg';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import { PrismaClient } from '@prisma/client';
+
+let pool: Pool | null = null;
+let prisma: PrismaClient | null = null;
+
+export function getPrismaClient(): PrismaClient {
+  if (prisma) return prisma;
+  const env = loadEnv();
+  if (!env.POSTGRES_URL) {
+    throw new Error('POSTGRES_URL environment variable is required when PostgreSQL is enabled.');
+  }
+  pool = new Pool({
+    connectionString: env.POSTGRES_URL,
+    connectionTimeoutMillis: 2000,
+  });
+  const adapter = new PrismaPg(pool);
+  prisma = new PrismaClient({ adapter });
+  return prisma;
+}
+
+export async function connectPostgres(): Promise<void> {
+  const client = getPrismaClient();
+  await client.$connect();
+}
+
+export async function disconnectPostgres(): Promise<void> {
+  if (prisma) {
+    await prisma.$disconnect();
+    prisma = null;
+  }
+  if (pool) {
+    await pool.end();
+    pool = null;
+  }
+}
+
+export async function checkPostgresHealth(): Promise<'up' | 'down'> {
+  try {
+    const client = getPrismaClient();
+    await client.$queryRaw`SELECT 1`;
+    return 'up';
+  } catch {
+    return 'down';
+  }
+}

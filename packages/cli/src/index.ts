@@ -1,0 +1,320 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spinner } from '@clack/prompts';
+import { generateProject, inspectTargetDir } from '@web-starter/generator-core';
+import {
+  BackendFrameworkSchema,
+  DatabaseOptionSchema,
+  FrontendFrameworkSchema,
+  PrimaryDatabaseSchema,
+  resolveGeneratorConfig,
+} from '@web-starter/schemas';
+import { defineCommand, runMain } from 'citty';
+import pc from 'picocolors';
+import { ZodError, type ZodType } from 'zod';
+import { confirmOverwrite, printSuccessOutro, runInteractivePrompts } from './prompts.js';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+
+const KNOWN_ARG_KEYS = new Set([
+  '_',
+  'projectName',
+  'frontend',
+  'backend',
+  'b',
+  'database',
+  'd',
+  'primary-db',
+  'primaryDb',
+  'redis',
+  'install',
+  'overwrite',
+  'dry-run',
+  'dryRun',
+  'help',
+  'h',
+  'version',
+  'v',
+]);
+
+class CliUsageError extends Error {}
+
+function formatFriendlyError(err: unknown): string {
+  if (err instanceof ZodError) {
+    return err.issues.map((issue) => issue.message).join('; ');
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseOptionFlag<T>(flagName: string, schema: ZodType<T>, raw: unknown): T | undefined {
+  if (raw === undefined || raw === '') {
+    return undefined;
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const detail = parsed.error.issues[0]?.message ?? `Invalid value ${JSON.stringify(raw)}`;
+    throw new CliUsageError(`Invalid value for ${flagName}: ${detail}`);
+  }
+  return parsed.data;
+}
+
+function assertKnownArgs(args: Record<string, unknown>): void {
+  for (const key of Object.keys(args)) {
+    if (!KNOWN_ARG_KEYS.has(key)) {
+      const prefix = key.length === 1 ? '-' : '--';
+      throw new CliUsageError(
+        `Unknown option "${prefix}${key}". Run "create-web-starter --help" for valid options.`
+      );
+    }
+  }
+  const positionals = Array.isArray(args._) ? args._ : [];
+  if (positionals.length > 1) {
+    throw new CliUsageError(
+      `Unexpected extra argument(s): ${positionals.slice(1).join(' ')}. Only a single project directory is accepted.`
+    );
+  }
+}
+
+function resolveTemplatesRoot(): string {
+  const candidates = [
+    path.resolve(currentDir, '../templates'),
+    path.resolve(currentDir, '../../templates'),
+    path.resolve(currentDir, '../../../templates'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(`Could not locate templates directory. Checked: ${candidates.join(', ')}`);
+}
+
+function runPnpmInstall(cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('pnpm', ['install'], {
+      cwd,
+      stdio: 'pipe',
+      shell: process.platform === 'win32',
+    });
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`pnpm install failed (exit ${code}): ${stderr.trim()}`));
+    });
+    child.on('error', reject);
+  });
+}
+
+const main = defineCommand({
+  meta: {
+    name: 'create-web-starter',
+    version: '0.1.0',
+    description:
+      'Scaffold a modular full-stack Next.js + Express/NestJS + Postgres/MongoDB + Tailwind CSS v4 project.',
+  },
+  args: {
+    projectName: {
+      type: 'positional',
+      description: 'Name / directory of the new project',
+      required: false,
+    },
+    frontend: {
+      type: 'string',
+      description: 'Frontend framework (nextjs)',
+    },
+    backend: {
+      type: 'string',
+      description: 'Backend framework (express | nestjs)',
+      alias: 'b',
+    },
+    database: {
+      type: 'string',
+      description: 'Database selection (postgres | mongodb | both)',
+      alias: 'd',
+    },
+    'primary-db': {
+      type: 'string',
+      description: 'Primary database when database=both (postgres | mongodb)',
+    },
+    redis: {
+      type: 'boolean',
+      description: 'Enable or disable Redis (--redis / --no-redis)',
+    },
+    install: {
+      type: 'boolean',
+      description: 'Run pnpm install after generation (--install / --no-install)',
+    },
+    overwrite: {
+      type: 'boolean',
+      description: 'Overwrite target directory if it already exists',
+      default: false,
+    },
+    'dry-run': {
+      type: 'boolean',
+      description: 'Preview files to generate without writing to disk',
+      default: false,
+    },
+  },
+  async run({ args }) {
+    try {
+      assertKnownArgs(args as Record<string, unknown>);
+
+      const parsedFrontend = parseOptionFlag('--frontend', FrontendFrameworkSchema, args.frontend);
+      const parsedBackend = parseOptionFlag('--backend', BackendFrameworkSchema, args.backend);
+      const parsedDatabase = parseOptionFlag('--database', DatabaseOptionSchema, args.database);
+      const parsedPrimaryDb = parseOptionFlag(
+        '--primary-db',
+        PrimaryDatabaseSchema,
+        args['primary-db']
+      );
+
+      if (
+        parsedDatabase &&
+        parsedDatabase !== 'both' &&
+        parsedPrimaryDb &&
+        parsedPrimaryDb !== parsedDatabase
+      ) {
+        throw new CliUsageError(
+          `--primary-db "${parsedPrimaryDb}" is incompatible with --database "${parsedDatabase}".`
+        );
+      }
+
+      const hasAllRequiredFlags = Boolean(
+        args.projectName &&
+        parsedBackend &&
+        parsedDatabase &&
+        (parsedDatabase !== 'both' || parsedPrimaryDb)
+      );
+
+      if (!hasAllRequiredFlags && !process.stdin.isTTY) {
+        const missing: string[] = [];
+        if (!args.projectName) missing.push('<project-name>');
+        if (!parsedBackend) missing.push('--backend <express|nestjs>');
+        if (!parsedDatabase) missing.push('--database <postgres|mongodb|both>');
+        if (parsedDatabase === 'both' && !parsedPrimaryDb) {
+          missing.push('--primary-db <postgres|mongodb>');
+        }
+        throw new CliUsageError(
+          `Incomplete arguments in non-interactive mode. Missing: ${missing.join(', ')}. Run with --help for usage.`
+        );
+      }
+
+      const rawInput = hasAllRequiredFlags
+        ? {
+            projectName: args.projectName!,
+            frontend: parsedFrontend ?? 'nextjs',
+            backend: parsedBackend!,
+            database: parsedDatabase!,
+            primaryDatabase: parsedPrimaryDb,
+            redis: args.redis ?? false,
+            install: args.install ?? false,
+            overwrite: args.overwrite,
+            dryRun: args['dry-run'],
+          }
+        : await runInteractivePrompts({
+            projectName: args.projectName,
+            frontend: parsedFrontend,
+            backend: parsedBackend,
+            database: parsedDatabase,
+            primaryDb: parsedPrimaryDb,
+            redis: args.redis,
+            install: args.install,
+            overwrite: args.overwrite,
+            dryRun: args['dry-run'],
+          });
+
+      let config;
+      try {
+        config = resolveGeneratorConfig(rawInput);
+      } catch (err) {
+        throw new CliUsageError(formatFriendlyError(err));
+      }
+
+      const targetDir = path.resolve(process.cwd(), config.projectName);
+
+      if (!config.dryRun && !config.overwrite) {
+        const dirStatus = await inspectTargetDir(targetDir);
+        if (dirStatus.exists && !dirStatus.isEmpty) {
+          if (hasAllRequiredFlags || !process.stdin.isTTY) {
+            throw new CliUsageError(
+              `Target directory "${targetDir}" exists and is not empty. Pass --overwrite.`
+            );
+          }
+          const ok = await confirmOverwrite(targetDir);
+          if (!ok) {
+            process.exit(0);
+          }
+          config.overwrite = true;
+        }
+      }
+
+      const templatesRoot = resolveTemplatesRoot();
+      const spin = hasAllRequiredFlags ? null : spinner();
+      spin?.start('Scaffolding project...');
+
+      const result = await generateProject({
+        config,
+        templatesRoot,
+        targetDir,
+        onProgress: (msg) => spin?.message(msg),
+      });
+
+      if (config.dryRun) {
+        spin?.stop('Dry run complete');
+        console.log(pc.bold(`\nDry run preview for ${config.projectName}:`));
+        console.log(`Layers: ${result.layersApplied.join(', ')}`);
+        console.log(`Files (${result.filesWritten.length}):`);
+        for (const file of result.filesWritten) {
+          console.log(`  ${pc.cyan('+')} ${file}`);
+        }
+        return;
+      }
+
+      spin?.stop(`Scaffolded ${result.filesWritten.length} files`);
+
+      let installed = false;
+      if (config.install) {
+        const installSpin = hasAllRequiredFlags ? null : spinner();
+        installSpin?.start('Installing workspace dependencies via pnpm...');
+        try {
+          await runPnpmInstall(targetDir);
+          installed = true;
+          installSpin?.stop('Dependencies installed');
+        } catch (err) {
+          installSpin?.stop('Dependency installation failed');
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(pc.yellow(msg));
+          console.warn(pc.yellow('You can retry manually with `pnpm install`.'));
+        }
+      }
+
+      if (hasAllRequiredFlags) {
+        console.log(
+          pc.green(`Scaffolded ${config.projectName} (${result.filesWritten.length} files)`)
+        );
+      } else {
+        printSuccessOutro(
+          config.projectScope,
+          config.projectName,
+          targetDir,
+          installed,
+          config.hasPostgres
+        );
+      }
+    } catch (err) {
+      if (err instanceof CliUsageError || err instanceof ZodError) {
+        console.error(pc.red(`Error: ${formatFriendlyError(err)}`));
+        process.exit(1);
+      }
+      console.error(pc.red(`Error: ${formatFriendlyError(err)}`));
+      process.exit(1);
+    }
+  },
+});
+
+void runMain(main);

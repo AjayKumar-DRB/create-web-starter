@@ -1,0 +1,741 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import {
+  DEFAULT_THEME_CONFIG,
+  FontFamilyKeySchema,
+  THEME_PRESETS,
+  ThemeConfigSchema,
+  type ThemeColors,
+  type ThemeConfig,
+  type ThemePresetId,
+} from '{{PROJECT_SCOPE}}/validation';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { FONT_CATALOG } from '@/lib/fonts';
+import { getContrastRatio, getWcagContrastForeground } from '@/lib/theme-css';
+import { useAuth } from '@/providers/auth-provider';
+import { useTheme } from '@/providers/theme-provider';
+import { ApiClientError } from '@/services/api-client';
+
+const COLOR_KEYS: Array<{ key: keyof ThemeColors; label: string }> = [
+  { key: 'primary', label: 'Primary' },
+  { key: 'secondary', label: 'Secondary' },
+  { key: 'accent', label: 'Accent' },
+  { key: 'background', label: 'Background' },
+  { key: 'foreground', label: 'Foreground' },
+  { key: 'surface', label: 'Surface' },
+  { key: 'card', label: 'Card' },
+  { key: 'border', label: 'Border' },
+  { key: 'muted', label: 'Muted' },
+  { key: 'success', label: 'Success' },
+  { key: 'warning', label: 'Warning' },
+  { key: 'error', label: 'Error' },
+];
+
+const HEX_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+export function ThemeEditor() {
+  const router = useRouter();
+  const { user } = useAuth();
+  const { theme, resolvedMode, setMode, previewTheme, saveTheme, resetTheme } = useTheme();
+  const [draft, setDraft] = useState<ThemeConfig>(theme);
+  const [hexDrafts, setHexDrafts] = useState<Record<string, string>>({});
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const isAdmin = user?.role === 'ADMIN';
+
+  function updateDraft(next: ThemeConfig) {
+    setDraft(next);
+    previewTheme(next);
+  }
+
+  function handlePreset(presetId: Exclude<ThemePresetId, 'custom'>) {
+    const preset = THEME_PRESETS[presetId];
+    setHexDrafts({});
+    updateDraft(preset);
+    setStatus(`Previewing ${presetId} preset`);
+    setError(null);
+  }
+
+  function handleColorChange(key: keyof ThemeColors, value: string) {
+    const normalized = value.trim().toLowerCase();
+    setHexDrafts((prev) => ({ ...prev, [`${resolvedMode}:${key}`]: value }));
+    if (!HEX_REGEX.test(normalized)) {
+      return;
+    }
+    const next: ThemeConfig = {
+      ...draft,
+      activePreset: 'custom',
+      [resolvedMode]: {
+        ...draft[resolvedMode],
+        [key]: normalized,
+      },
+    };
+    updateDraft(next);
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    setStatus(null);
+    setError(null);
+    try {
+      const saved = await saveTheme({
+        activePreset: draft.activePreset,
+        defaultMode: draft.defaultMode,
+        light: draft.light,
+        dark: draft.dark,
+        typography: draft.typography,
+        layout: draft.layout,
+      });
+      setDraft(saved);
+      setHexDrafts({});
+      setStatus('Theme saved and published');
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to save theme');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReset() {
+    setSaving(true);
+    setStatus(null);
+    setError(null);
+    try {
+      const reset = await resetTheme();
+      setDraft(reset);
+      setHexDrafts({});
+      setStatus('Reset to Basis v1.0 defaults');
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Failed to reset theme');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const activeColors = draft[resolvedMode];
+  const sansFonts = Object.entries(FONT_CATALOG).filter(([, v]) => v.kind === 'sans');
+  const monoFonts = Object.entries(FONT_CATALOG).filter(([, v]) => v.kind === 'mono');
+  const autoPrimaryFg = getWcagContrastForeground(activeColors.primary);
+  const primaryContrast = getContrastRatio(activeColors.primary, autoPrimaryFg);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="tracking-tight">Appearance &amp; Design System</h1>
+            <Badge>{draft.activePreset}</Badge>
+          </div>
+          <p className="text-sm opacity-70">
+            Customize colors, self-hosted fonts, spacing, radii, and component styles with live
+            SSR-persisted tokens.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setMode(resolvedMode === 'dark' ? 'light' : 'dark')}
+          >
+            Preview: {resolvedMode === 'dark' ? 'Dark' : 'Light'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!isAdmin || saving}
+            onClick={() => void handleReset()}
+          >
+            Reset defaults
+          </Button>
+          <Button type="button" disabled={!isAdmin || saving} onClick={() => void handleSave()}>
+            {saving ? 'Saving...' : 'Save theme'}
+          </Button>
+        </div>
+      </div>
+
+      {!isAdmin && (
+        <div className="rounded-md border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm">
+          Read-only preview mode: only an <strong>ADMIN</strong> user can persist global theme
+          changes.
+        </div>
+      )}
+
+      {status && (
+        <output className="block rounded-md border border-success/40 bg-success/10 px-4 py-2.5 text-sm text-success">
+          {status}
+        </output>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="rounded-md border border-error/40 bg-error/10 px-4 py-2.5 text-sm text-error"
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-2">
+          <Card className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="font-mono text-xs uppercase opacity-65">
+                Theme Presets &amp; Default Mode
+              </div>
+              <label className="flex items-center gap-2 text-xs">
+                <span className="font-mono opacity-70">Default Mode</span>
+                <select
+                  aria-label="Default appearance mode"
+                  value={draft.defaultMode}
+                  onChange={(e) => {
+                    const parsed = ThemeConfigSchema.shape.defaultMode.safeParse(e.target.value);
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        defaultMode: parsed.data,
+                      });
+                    }
+                  }}
+                  className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                  <option value="system">System</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(['basis', 'slate', 'emerald'] as const).map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="sm"
+                  variant={draft.activePreset === preset ? 'primary' : 'outline'}
+                  onClick={() => handlePreset(preset)}
+                >
+                  {preset === 'basis' ? 'Basis v1.0 (Default)' : preset}
+                </Button>
+              ))}
+            </div>
+          </Card>
+
+          <Card className="space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs uppercase opacity-65">
+                Colors ({resolvedMode} palette)
+              </span>
+              <span className="font-mono text-xs opacity-60">12 semantic tokens</span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+              {COLOR_KEYS.map(({ key, label }) => {
+                const draftKey = `${resolvedMode}:${key}`;
+                const shownHex = hexDrafts[draftKey] ?? activeColors[key];
+                return (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <label htmlFor={`color-hex-${key}`} className="block text-xs font-medium">
+                        {label}
+                      </label>
+                      <input
+                        id={`color-hex-${key}`}
+                        aria-label={`${label} hex value`}
+                        type="text"
+                        value={shownHex}
+                        onChange={(e) => handleColorChange(key, e.target.value)}
+                        className="w-full rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs"
+                      />
+                    </div>
+                    <input
+                      aria-label={`${label} color`}
+                      type="color"
+                      value={activeColors[key]}
+                      onChange={(e) => handleColorChange(key, e.target.value)}
+                      className="h-8 w-9 shrink-0 cursor-pointer rounded border border-border bg-transparent"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card className="space-y-4">
+            <div className="font-mono text-xs uppercase opacity-65">
+              Typography (Preloaded Self-Hosted)
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Primary Font</span>
+                <select
+                  aria-label="Primary font"
+                  value={draft.typography.primaryFont}
+                  onChange={(e) => {
+                    const parsed = FontFamilyKeySchema.safeParse(e.target.value);
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        typography: { ...draft.typography, primaryFont: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  {sansFonts.map(([key, meta]) => (
+                    <option key={key} value={key}>
+                      {meta.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Secondary / Mono Font</span>
+                <select
+                  aria-label="Mono font"
+                  value={draft.typography.secondaryFont}
+                  onChange={(e) => {
+                    const parsed = FontFamilyKeySchema.safeParse(e.target.value);
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        typography: { ...draft.typography, secondaryFont: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  {monoFonts.map(([key, meta]) => (
+                    <option key={key} value={key}>
+                      {meta.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Base Font Size</span>
+                  <span>{draft.typography.baseFontSize}px</span>
+                </span>
+                <input
+                  aria-label="Base font size"
+                  type="range"
+                  min={13}
+                  max={18}
+                  value={draft.typography.baseFontSize}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      typography: {
+                        ...draft.typography,
+                        baseFontSize: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Heading Scale</span>
+                  <span>{draft.typography.headingScale}x</span>
+                </span>
+                <input
+                  aria-label="Heading scale"
+                  type="range"
+                  min={1.15}
+                  max={1.5}
+                  step={0.05}
+                  value={draft.typography.headingScale}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      typography: {
+                        ...draft.typography,
+                        headingScale: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Body Line Height</span>
+                  <span>{draft.typography.bodyLineHeight}</span>
+                </span>
+                <input
+                  aria-label="Body line height"
+                  type="range"
+                  min={1.35}
+                  max={1.8}
+                  step={0.05}
+                  value={draft.typography.bodyLineHeight}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      typography: {
+                        ...draft.typography,
+                        bodyLineHeight: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1.5 text-sm">
+                  <span className="block font-mono text-xs opacity-70">Heading Weight</span>
+                  <select
+                    aria-label="Heading weight"
+                    value={draft.typography.headingWeight}
+                    onChange={(e) => {
+                      const parsed =
+                        ThemeConfigSchema.shape.typography.shape.headingWeight.safeParse(
+                          e.target.value
+                        );
+                      if (parsed.success) {
+                        updateDraft({
+                          ...draft,
+                          activePreset: 'custom',
+                          typography: { ...draft.typography, headingWeight: parsed.data },
+                        });
+                      }
+                    }}
+                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="500">500 (Medium)</option>
+                    <option value="600">600 (Semibold)</option>
+                    <option value="700">700 (Bold)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1.5 text-sm">
+                  <span className="block font-mono text-xs opacity-70">Body Weight</span>
+                  <select
+                    aria-label="Body weight"
+                    value={draft.typography.bodyWeight}
+                    onChange={(e) => {
+                      const parsed = ThemeConfigSchema.shape.typography.shape.bodyWeight.safeParse(
+                        e.target.value
+                      );
+                      if (parsed.success) {
+                        updateDraft({
+                          ...draft,
+                          activePreset: 'custom',
+                          typography: { ...draft.typography, bodyWeight: parsed.data },
+                        });
+                      }
+                    }}
+                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="400">400 (Regular)</option>
+                    <option value="500">500 (Medium)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="space-y-4">
+            <div className="font-mono text-xs uppercase opacity-65">
+              Layout, Radii, Spacing &amp; Component Styles
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Default Radius</span>
+                  <span>{draft.layout.defaultRadius}px</span>
+                </span>
+                <input
+                  aria-label="Default radius"
+                  type="range"
+                  min={0}
+                  max={16}
+                  value={draft.layout.defaultRadius}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, defaultRadius: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Button Radius</span>
+                  <span>{draft.layout.buttonRadius}px</span>
+                </span>
+                <input
+                  aria-label="Button radius"
+                  type="range"
+                  min={0}
+                  max={16}
+                  value={draft.layout.buttonRadius}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, buttonRadius: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Card Radius</span>
+                  <span>{draft.layout.cardRadius}px</span>
+                </span>
+                <input
+                  aria-label="Card radius"
+                  type="range"
+                  min={0}
+                  max={20}
+                  value={draft.layout.cardRadius}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, cardRadius: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Input Radius</span>
+                  <span>{draft.layout.inputRadius}px</span>
+                </span>
+                <input
+                  aria-label="Input radius"
+                  type="range"
+                  min={0}
+                  max={16}
+                  value={draft.layout.inputRadius}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, inputRadius: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Spacing Unit</span>
+                  <span>{draft.layout.spacingUnit}px</span>
+                </span>
+                <input
+                  aria-label="Spacing unit"
+                  type="range"
+                  min={4}
+                  max={8}
+                  value={draft.layout.spacingUnit}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, spacingUnit: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="flex justify-between font-mono text-xs opacity-70">
+                  <span>Container Width</span>
+                  <span>{draft.layout.containerWidth}px</span>
+                </span>
+                <input
+                  aria-label="Container width"
+                  type="range"
+                  min={960}
+                  max={1440}
+                  step={20}
+                  value={draft.layout.containerWidth}
+                  onChange={(e) =>
+                    updateDraft({
+                      ...draft,
+                      activePreset: 'custom',
+                      layout: { ...draft.layout, containerWidth: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Shadow Preset</span>
+                <select
+                  aria-label="Shadow preset"
+                  value={draft.layout.shadowPreset}
+                  onChange={(e) => {
+                    const parsed = ThemeConfigSchema.shape.layout.shape.shadowPreset.safeParse(
+                      e.target.value
+                    );
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        layout: { ...draft.layout, shadowPreset: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="none">None (Border first)</option>
+                  <option value="subtle">Subtle</option>
+                  <option value="elevated">Elevated</option>
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Button Style</span>
+                <select
+                  aria-label="Button style"
+                  value={draft.layout.buttonStyle}
+                  onChange={(e) => {
+                    const parsed = ThemeConfigSchema.shape.layout.shape.buttonStyle.safeParse(
+                      e.target.value
+                    );
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        layout: { ...draft.layout, buttonStyle: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="solid">Solid</option>
+                  <option value="outline">Outline</option>
+                  <option value="soft">Soft</option>
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Input Style</span>
+                <select
+                  aria-label="Input style"
+                  value={draft.layout.inputStyle}
+                  onChange={(e) => {
+                    const parsed = ThemeConfigSchema.shape.layout.shape.inputStyle.safeParse(
+                      e.target.value
+                    );
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        layout: { ...draft.layout, inputStyle: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="bordered">Bordered</option>
+                  <option value="filled">Filled</option>
+                </select>
+              </label>
+
+              <label className="space-y-1.5 text-sm">
+                <span className="block font-mono text-xs opacity-70">Card Style</span>
+                <select
+                  aria-label="Card style"
+                  value={draft.layout.cardStyle}
+                  onChange={(e) => {
+                    const parsed = ThemeConfigSchema.shape.layout.shape.cardStyle.safeParse(
+                      e.target.value
+                    );
+                    if (parsed.success) {
+                      updateDraft({
+                        ...draft,
+                        activePreset: 'custom',
+                        layout: { ...draft.layout, cardStyle: parsed.data },
+                      });
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="bordered">Bordered</option>
+                  <option value="elevated">Elevated</option>
+                  <option value="flat">Flat</option>
+                </select>
+              </label>
+            </div>
+          </Card>
+        </div>
+
+        <div className="space-y-4">
+          <Card className="space-y-4 sticky top-6">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-xs uppercase opacity-65">Live Preview</span>
+              <Badge>{resolvedMode}</Badge>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-border bg-surface p-4">
+              <h2>Sample Workspace Card</h2>
+              <p className="text-sm opacity-75">
+                All components bind directly to CSS custom properties and Tailwind v4 tokens.
+              </p>
+              <Input
+                placeholder="Tokenized input preview"
+                readOnly
+                value={DEFAULT_THEME_CONFIG.light.primary}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm">
+                  Cancel
+                </Button>
+                <Button type="button" variant="secondary" size="sm">
+                  Secondary
+                </Button>
+                <Button type="button" size="sm">
+                  Primary Action
+                </Button>
+                <Button type="button" variant="danger" size="sm">
+                  Delete
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <Badge variant="secondary">Accent</Badge>
+                <Badge variant="success">
+                  WCAG {primaryContrast.toFixed(2)}:1 ({autoPrimaryFg})
+                </Badge>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  generator-checks:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.18.0', '24.11.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: vp check
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm test:matrix
+
+  npm-pack-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack and test standalone npm tarball on Linux
+        run: |
+          cd packages/cli
+          TGZ=$(npm pack)
+          TMP=$(mktemp -d)
+          cd "$TMP"
+          npm init -y
+          npm install "$OLDPWD/$TGZ"
+          npx create-web-starter --help
+          npx create-web-starter --version
+          npx create-web-starter linux-smoke -b express -d postgres --no-redis --no-install
+          grep -R "catalog:" node_modules/create-web-starter/package.json && exit 1 || true
+          cd linux-smoke
+          pnpm install
+          pnpm build
+          vp check
+          pnpm test

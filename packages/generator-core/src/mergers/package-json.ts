@@ -1,0 +1,107 @@
+import type { PackageDelta } from '@web-starter/schemas';
+
+export interface PackageJsonLike {
+  name?: string;
+  version?: string;
+  private?: boolean;
+  type?: string;
+  engines?: Record<string, string>;
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+function sortRecord(
+  record: Record<string, string> | undefined
+): Record<string, string> | undefined {
+  if (!record || Object.keys(record).length === 0) return undefined;
+  const sorted: Record<string, string> = {};
+  for (const key of Object.keys(record).toSorted()) {
+    sorted[key] = record[key];
+  }
+  return sorted;
+}
+
+const CANONICAL_PACKAGE_KEY_ORDER = [
+  'name',
+  'version',
+  'private',
+  'description',
+  'license',
+  'type',
+  'main',
+  'types',
+  'bin',
+  'files',
+  'exports',
+  'scripts',
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'engines',
+];
+
+function canonicalizePackageKeys(pkg: PackageJsonLike): PackageJsonLike {
+  const ordered: PackageJsonLike = {};
+  for (const key of CANONICAL_PACKAGE_KEY_ORDER) {
+    if (key in pkg) {
+      ordered[key] = pkg[key];
+    }
+  }
+  for (const key of Object.keys(pkg)) {
+    if (!(key in ordered)) {
+      ordered[key] = pkg[key];
+    }
+  }
+  return ordered;
+}
+
+export function canonicalizeAndSortPackageJson(pkg: PackageJsonLike): PackageJsonLike {
+  const next: PackageJsonLike = { ...pkg };
+  if (next.dependencies && typeof next.dependencies === 'object') {
+    next.dependencies = sortRecord(next.dependencies);
+  }
+  if (next.devDependencies && typeof next.devDependencies === 'object') {
+    next.devDependencies = sortRecord(next.devDependencies);
+  }
+  if (next.peerDependencies && typeof next.peerDependencies === 'object') {
+    const cleanPeers = Object.fromEntries(
+      Object.entries(next.peerDependencies).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string'
+      )
+    );
+    next.peerDependencies = sortRecord(cleanPeers);
+  }
+  return canonicalizePackageKeys(next);
+}
+
+export function mergePackageJson(base: PackageJsonLike, delta: PackageDelta): PackageJsonLike {
+  const next: PackageJsonLike = { ...base };
+
+  if (delta.scripts) {
+    next.scripts = { ...base.scripts, ...delta.scripts };
+  }
+  if (delta.dependencies) {
+    next.dependencies = sortRecord({ ...base.dependencies, ...delta.dependencies });
+  }
+  if (delta.devDependencies) {
+    next.devDependencies = sortRecord({
+      ...base.devDependencies,
+      ...delta.devDependencies,
+    });
+  }
+
+  return canonicalizeAndSortPackageJson(next);
+}
+
+export function buildWorkspaceYaml(catalog: Record<string, string>): string {
+  const lines = ['packages:', "  - 'apps/*'", "  - 'packages/*'", '', 'catalog:'];
+  for (const pkg of Object.keys(catalog).toSorted()) {
+    const version = catalog[pkg];
+    const key = pkg.startsWith('@') || pkg.includes('/') ? `'${pkg}'` : pkg;
+    lines.push(`  ${key}: ${version}`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}

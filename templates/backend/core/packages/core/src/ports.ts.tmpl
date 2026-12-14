@@ -1,0 +1,74 @@
+import type {
+  CreateNoteInput,
+  NoteDto,
+  ThemeConfig,
+  UserDto,
+  UserRole,
+} from '{{PROJECT_SCOPE}}/validation';
+
+export interface StoredUser extends UserDto {
+  passwordHash: string;
+}
+
+export interface StoredSession {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  csrfToken: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+}
+
+export interface UserRepository {
+  findByEmail(email: string): Promise<StoredUser | null>;
+  findById(id: string): Promise<UserDto | null>;
+  create(input: {
+    email: string;
+    name: string;
+    passwordHash: string;
+    role: UserRole;
+  }): Promise<UserDto>;
+}
+
+export interface SessionRepository {
+  create(input: {
+    userId: string;
+    tokenHash: string;
+    csrfToken: string;
+    expiresAt: Date;
+    userAgent?: string;
+    ipAddress?: string;
+  }): Promise<StoredSession>;
+  findValidByTokenHash(tokenHash: string): Promise<{
+    session: StoredSession;
+    user: UserDto;
+  } | null>;
+  revokeByTokenHash(tokenHash: string): Promise<void>;
+}
+
+export interface ThemeRepository {
+  getActive(): Promise<ThemeConfig | null>;
+  upsert(config: ThemeConfig): Promise<ThemeConfig>;
+}
+
+export interface NoteRepository {
+  listByAuthor(authorId: string): Promise<NoteDto[]>;
+  create(authorId: string, input: CreateNoteInput): Promise<NoteDto>;
+}
+
+export interface CacheStore {
+  get<T>(key: string): Promise<T | null>;
+  set(key: string, value: unknown, ttlSeconds: number): Promise<void>;
+  del(key: string): Promise<void>;
+}
+
+export interface RateLimiter {
+  consume(
+    key: string,
+    limit: number,
+    windowSeconds: number
+  ): Promise<{
+    allowed: boolean;
+    remaining: number;
+  }>;
+}

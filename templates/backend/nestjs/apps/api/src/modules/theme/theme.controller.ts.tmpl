@@ -1,0 +1,45 @@
+import { Body, Controller, Get, Inject, Patch, Post, UseGuards } from '@nestjs/common';
+import type { ThemeService } from '{{PROJECT_SCOPE}}/core';
+import { type UpdateThemeInput, UpdateThemeSchema } from '{{PROJECT_SCOPE}}/validation';
+import { TOKENS } from '../../common/tokens.js';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
+import { Roles, RolesGuard, SessionAuthGuard } from '../../security/guards.js';
+
+@Controller('api/v1/theme')
+export class ThemeController {
+  constructor(@Inject(TOKENS.THEME_SERVICE) private readonly themeService: ThemeService) {}
+
+  @Get()
+  async getActiveTheme() {
+    const theme = await this.themeService.getActiveTheme();
+    return {
+      success: true,
+      message: 'Active theme loaded',
+      data: theme,
+    };
+  }
+
+  @Patch()
+  @UseGuards(SessionAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  async updateTheme(@Body(new ZodValidationPipe(UpdateThemeSchema)) patch: UpdateThemeInput) {
+    const updated = await this.themeService.updateTheme(patch);
+    return {
+      success: true,
+      message: 'Theme updated',
+      data: updated,
+    };
+  }
+
+  @Post('reset')
+  @UseGuards(SessionAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  async resetTheme() {
+    const reset = await this.themeService.resetTheme();
+    return {
+      success: true,
+      message: 'Theme reset to defaults',
+      data: reset,
+    };
+  }
+}

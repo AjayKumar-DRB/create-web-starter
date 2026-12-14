@@ -1,0 +1,103 @@
+'use client';
+
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import type { ThemeConfig, UpdateThemeInput } from '{{PROJECT_SCOPE}}/validation';
+import { applyThemeToDocument } from '@/lib/theme-css';
+import { apiRequest } from '@/services/api-client';
+
+export type ThemeModePreference = 'light' | 'dark' | 'system';
+
+interface ThemeContextValue {
+  theme: ThemeConfig;
+  mode: ThemeModePreference;
+  resolvedMode: 'light' | 'dark';
+  setMode: (mode: ThemeModePreference) => void;
+  previewTheme: (next: ThemeConfig) => void;
+  saveTheme: (patch: UpdateThemeInput) => Promise<ThemeConfig>;
+  resetTheme: () => Promise<ThemeConfig>;
+}
+
+const ThemeContext = createContext<ThemeContextValue | null>(null);
+
+function getSystemColorScheme(): 'light' | 'dark' {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'light';
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+export function ThemeProvider({
+  initialTheme,
+  initialMode,
+  children,
+}: {
+  initialTheme: ThemeConfig;
+  initialMode: ThemeModePreference;
+  children: ReactNode;
+}) {
+  const [theme, setTheme] = useState<ThemeConfig>(initialTheme);
+  const [mode, setModeState] = useState<ThemeModePreference>(initialMode);
+  const [systemScheme, setSystemScheme] = useState<'light' | 'dark'>(() => getSystemColorScheme());
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setSystemScheme(mq.matches ? 'dark' : 'light');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const resolvedMode: 'light' | 'dark' = mode === 'system' ? systemScheme : mode;
+
+  useEffect(() => {
+    applyThemeToDocument(theme, resolvedMode);
+  }, [theme, resolvedMode]);
+
+  const setMode = useCallback((nextMode: ThemeModePreference) => {
+    setModeState(nextMode);
+    if (nextMode === 'system') {
+      document.cookie = 'ds_mode=system; Path=/; Max-Age=31536000; SameSite=Lax';
+    } else {
+      document.cookie = `ds_mode=${nextMode}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+  }, []);
+
+  const previewTheme = useCallback((next: ThemeConfig) => {
+    setTheme(next);
+  }, []);
+
+  const saveTheme = useCallback(async (patch: UpdateThemeInput) => {
+    const saved = await apiRequest<ThemeConfig>('/theme', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    setTheme(saved);
+    return saved;
+  }, []);
+
+  const resetTheme = useCallback(async () => {
+    const reset = await apiRequest<ThemeConfig>('/theme/reset', {
+      method: 'POST',
+    });
+    setTheme(reset);
+    return reset;
+  }, []);
+
+  return (
+    <ThemeContext.Provider
+      value={{ theme, mode, resolvedMode, setMode, previewTheme, saveTheme, resetTheme }}
+    >
+      {children}
+    </ThemeContext.Provider>
+  );
+}
+
+export function useTheme(): ThemeContextValue {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) {
+    throw new Error('useTheme must be used inside ThemeProvider');
+  }
+  return ctx;
+}

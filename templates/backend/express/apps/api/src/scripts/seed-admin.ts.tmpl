@@ -1,0 +1,32 @@
+import { AuthService, createRuntimeContainer } from '{{PROJECT_SCOPE}}/core';
+import { connectAllServices, disconnectAllServices } from '{{PROJECT_SCOPE}}/database';
+
+async function main() {
+  const email = process.env.ADMIN_EMAIL;
+  const password = process.env.ADMIN_PASSWORD;
+  const name = process.env.ADMIN_NAME ?? 'Administrator';
+
+  if (!email || !password) {
+    console.error(
+      'Usage: ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=strongpassword pnpm seed:admin'
+    );
+    process.exit(1);
+  }
+
+  await connectAllServices();
+  try {
+    const container = createRuntimeContainer();
+    const authService = new AuthService(
+      container.userRepo,
+      container.sessionRepo,
+      container.cache,
+      container.rateLimiter
+    );
+    const admin = await authService.createSeedAdmin({ email, password, name });
+    console.log(`Admin ready: ${admin.email} (${admin.role})`);
+  } finally {
+    await disconnectAllServices();
+  }
+}
+
+void main();

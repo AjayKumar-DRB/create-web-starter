@@ -1,0 +1,184 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { NoteDto } from '{{PROJECT_SCOPE}}/validation';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { useAuth } from '@/providers/auth-provider';
+import {
+  ApiClientError,
+  apiRequest,
+  fetchHealthStatus,
+  type HealthPayload,
+} from '@/services/api-client';
+
+const SECONDARY_DB: string = '{{SECONDARY_DB}}';
+const HAS_SECONDARY_DB = SECONDARY_DB !== 'none';
+
+export default function DashboardPage() {
+  const { user } = useAuth();
+  const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [notes, setNotes] = useState<NoteDto[]>([]);
+  const [notesError, setNotesError] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+
+  useEffect(() => {
+    void fetchHealthStatus().then(setHealth);
+
+    if (HAS_SECONDARY_DB) {
+      void apiRequest<NoteDto[]>('/notes')
+        .then((items) => {
+          setNotes(items);
+          setNotesError(null);
+        })
+        .catch((err: unknown) => {
+          setNotes([]);
+          setNotesError(
+            err instanceof ApiClientError
+              ? err.message
+              : 'Secondary database is temporarily unavailable'
+          );
+        });
+    }
+  }, []);
+
+  async function handleAddNote(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim() || !content.trim()) return;
+    setNotesError(null);
+    try {
+      const created = await apiRequest<NoteDto>('/notes', {
+        method: 'POST',
+        body: JSON.stringify({ title, content }),
+      });
+      setNotes((prev) => [created, ...prev]);
+      setTitle('');
+      setContent('');
+    } catch (err) {
+      setNotesError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Secondary database is temporarily unavailable'
+      );
+    }
+  }
+
+  const overallBadgeVariant =
+    health?.status === 'ok' ? 'success' : health?.status === 'degraded' ? 'warning' : 'error';
+  const overallLabel =
+    health?.status === 'ok'
+      ? 'Healthy'
+      : health?.status === 'degraded'
+        ? 'Degraded'
+        : health?.status === 'unavailable'
+          ? 'Unavailable'
+          : null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="tracking-tight">Welcome back, {user?.name}</h1>
+          <p className="text-sm opacity-70">
+            Stack: Next.js 16 · {{BACKEND}} · primary {{PRIMARY_DB}}
+            {HAS_SECONDARY_DB ? ' · secondary {{SECONDARY_DB}}' : ''}
+          </p>
+        </div>
+
+        <Link href="/settings/appearance">
+          <Button variant="secondary">Customize theme</Button>
+        </Link>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card>
+          <div className="font-mono text-xs uppercase opacity-65">Authenticated User</div>
+          <div className="mt-2 font-medium">{user?.email}</div>
+          <div className="mt-2">
+            <Badge>{user?.role}</Badge>
+          </div>
+        </Card>
+
+        <Card>
+          <div className="flex items-center justify-between">
+            <div className="font-mono text-xs uppercase opacity-65">Infrastructure Health</div>
+            {overallLabel && <Badge variant={overallBadgeVariant}>{overallLabel}</Badge>}
+          </div>
+          <div className="mt-2 space-y-1 font-mono text-xs">
+            {health?.checks ? (
+              Object.entries(health.checks).map(([service, state]) => (
+                <div key={service} className="flex items-center justify-between">
+                  <span>{service}</span>
+                  <Badge variant={state === 'up' ? 'success' : 'error'}>{state}</Badge>
+                </div>
+              ))
+            ) : health ? (
+              <span className="opacity-70">Status: {health.status}</span>
+            ) : (
+              <span className="opacity-60">Loading health status...</span>
+            )}
+          </div>
+        </Card>
+
+        <Card>
+          <div className="font-mono text-xs uppercase opacity-65">Design System</div>
+          <div className="mt-2 text-sm opacity-80">
+            Active tokens are synced with Tailwind CSS v4 custom properties.
+          </div>
+          <Link
+            href="/settings/appearance"
+            className="mt-3 inline-block text-sm text-primary hover:underline"
+          >
+            Open Theme Editor →
+          </Link>
+        </Card>
+      </div>
+
+      {HAS_SECONDARY_DB && (
+        <Card className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2>Notes (Secondary DB: {{SECONDARY_DB}})</h2>
+              <p className="text-xs opacity-70">
+                Stored independently in {{SECONDARY_DB}} while auth/theme stay in {{PRIMARY_DB}}.
+              </p>
+            </div>
+          </div>
+
+          {notesError && (
+            <div
+              role="alert"
+              className="rounded-md border border-error/40 bg-error/10 px-4 py-2.5 text-sm text-error"
+            >
+              {notesError}
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handleAddNote(e)} className="grid gap-3 md:grid-cols-3">
+            <Input
+              placeholder="Note title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+            <Input
+              placeholder="Note content"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+            />
+            <Button type="submit">Add Note</Button>
+          </form>
+
+          <div className="space-y-2">
+            {notes.map((note) => (
+              <div key={note.id} className="rounded-md border border-border bg-surface p-3">
+                <div className="font-medium text-sm">{note.title}</div>
+                <div className="text-xs opacity-75">{note.content}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

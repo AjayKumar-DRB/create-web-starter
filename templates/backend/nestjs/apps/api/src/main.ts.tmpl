@@ -1,0 +1,30 @@
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import { connectAllServices, disconnectAllServices } from '{{PROJECT_SCOPE}}/database';
+import { AppModule } from './app.module.js';
+import { configureNestApp } from './configure-app.js';
+
+async function bootstrap() {
+  const env = loadEnv();
+  await connectAllServices();
+
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.register());
+  configureNestApp(app, env);
+
+  app.enableShutdownHooks();
+  await app.listen(env.API_PORT);
+  console.log(`[NestJS API] Listening on http://localhost:${env.API_PORT}`);
+
+  const shutdown = async () => {
+    await app.close();
+    await disconnectAllServices();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}
+
+void bootstrap();

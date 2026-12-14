@@ -1,0 +1,81 @@
+import type { NextFunction, Request, Response } from 'express';
+import type { ZodType } from 'zod';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  type AuthService,
+  CSRF_HEADER_NAME,
+  ForbiddenError,
+  SESSION_COOKIE_NAME,
+  ValidationError,
+  validateMutationOriginAndFetchMetadata,
+  verifyCsrfTokenConstantTime,
+} from '{{PROJECT_SCOPE}}/core';
+import type { UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';
+
+export interface AuthenticatedRequest extends Request {
+  auth?: {
+    user: UserDto;
+    csrfToken: string;
+  };
+}
+
+export function createOriginAndCsrfMiddleware(env: AppEnv) {
+  return (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    validateMutationOriginAndFetchMetadata(env, {
+      method: req.method,
+      secFetchSite: req.get('sec-fetch-site'),
+      origin: req.get('origin'),
+      referer: req.get('referer'),
+    });
+
+    const method = req.method.toUpperCase();
+    if (
+      env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+      req.auth
+    ) {
+      verifyCsrfTokenConstantTime(req.auth.csrfToken, req.get(CSRF_HEADER_NAME));
+    }
+
+    next();
+  };
+}
+
+export function createRequireAuth(authService: AuthService, env: AppEnv) {
+  return async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const rawToken = cookies?.[SESSION_COOKIE_NAME] ?? '';
+    const session = await authService.validateSession(rawToken);
+    req.auth = session;
+
+    const method = req.method.toUpperCase();
+    if (
+      env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(method)
+    ) {
+      verifyCsrfTokenConstantTime(session.csrfToken, req.get(CSRF_HEADER_NAME));
+    }
+
+    next();
+  };
+}
+
+export function requireRole(role: UserRole) {
+  return (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    if (!req.auth || req.auth.user.role !== role) {
+      throw new ForbiddenError(`Requires ${role} role`);
+    }
+    next();
+  };
+}
+
+export function validateBody<T>(schema: ZodType<T>) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError('Invalid request payload', parsed.error.flatten());
+    }
+    req.body = parsed.data;
+    next();
+  };
+}

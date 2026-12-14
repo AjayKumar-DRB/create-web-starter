@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.next/
+.vite/
+coverage/
+*.tsbuildinfo
+.env
+.env.local
+playwright-report/
+test-results/
+packages/database/generated/

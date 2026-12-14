@@ -1,0 +1,21 @@
+import type { CreateNoteInput, NoteDto } from '{{PROJECT_SCOPE}}/validation';
+import { NotFoundError } from './errors.js';
+import type { NoteRepository } from './ports.js';
+
+export class NotesService {
+  constructor(private readonly notes: NoteRepository | null) {}
+
+  async list(authorId: string): Promise<NoteDto[]> {
+    if (!this.notes) {
+      throw new NotFoundError('Secondary database notes module is not enabled');
+    }
+    return this.notes.listByAuthor(authorId);
+  }
+
+  async create(authorId: string, input: CreateNoteInput): Promise<NoteDto> {
+    if (!this.notes) {
+      throw new NotFoundError('Secondary database notes module is not enabled');
+    }
+    return this.notes.create(authorId, input);
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "integrations/redis",
+  "description": "Optional Redis caching, sliding-window rate limiting, and session cache via ioredis",
+  "catalogAdditions": {
+    "ioredis": "^6.1.1"
+  },
+  "packageMerges": {
+    "packages/database/package.json": {
+      "dependencies": {
+        "ioredis": "catalog:"
+      }
+    }
+  },
+  "envVars": [
+    {
+      "key": "REDIS_URL",
+      "value": "redis://localhost:6379",
+      "comment": "Redis connection string"
+    }
+  ],
+  "dockerServices": [
+    {
+      "serviceName": "redis",
+      "volumeName": "redis_data",
+      "yaml": "  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    ports:\n      - '6379:6379'\n    volumes:\n      - redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+    }
+  ]
+}

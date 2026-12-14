@@ -1,0 +1,182 @@
+import {
+  type CreateNoteInput,
+  type NoteDto,
+  type ThemeConfig,
+  ThemeConfigSchema,
+  type UserDto,
+  type UserRole,
+} from '{{PROJECT_SCOPE}}/validation';
+import { ensureMongoConnected } from './client.js';
+import { NoteModel, SessionModel, ThemeConfigModel, UserModel } from './models.js';
+
+export function createMongoRepositories() {
+  const userRepo = {
+    async findByEmail(email: string) {
+      await ensureMongoConnected();
+      const user = await UserModel.findOne({ email: email.toLowerCase() }).exec();
+      if (!user) return null;
+      return {
+        id: String(user._id),
+        email: user.email,
+        name: user.name,
+        passwordHash: user.passwordHash,
+        role: user.role as UserRole,
+        createdAt: user.createdAt.toISOString(),
+      };
+    },
+
+    async findById(id: string): Promise<UserDto | null> {
+      await ensureMongoConnected();
+      const user = await UserModel.findById(id).exec();
+      if (!user) return null;
+      return {
+        id: String(user._id),
+        email: user.email,
+        name: user.name,
+        role: user.role as UserRole,
+        createdAt: user.createdAt.toISOString(),
+      };
+    },
+
+    async create(input: {
+      email: string;
+      name: string;
+      passwordHash: string;
+      role: UserRole;
+    }): Promise<UserDto> {
+      await ensureMongoConnected();
+      const created = await UserModel.create({
+        email: input.email.toLowerCase(),
+        name: input.name,
+        passwordHash: input.passwordHash,
+        role: input.role,
+      });
+      return {
+        id: String(created._id),
+        email: created.email,
+        name: created.name,
+        role: created.role as UserRole,
+        createdAt: created.createdAt.toISOString(),
+      };
+    },
+  };
+
+  const sessionRepo = {
+    async create(input: {
+      userId: string;
+      tokenHash: string;
+      csrfToken: string;
+      expiresAt: Date;
+      userAgent?: string;
+      ipAddress?: string;
+    }) {
+      await ensureMongoConnected();
+      const created = await SessionModel.create({
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        csrfToken: input.csrfToken,
+        expiresAt: input.expiresAt,
+        userAgent: input.userAgent,
+        ipAddress: input.ipAddress,
+      });
+      return {
+        id: String(created._id),
+        userId: String(created.userId),
+        tokenHash: created.tokenHash,
+        csrfToken: created.csrfToken,
+        expiresAt: created.expiresAt,
+        revokedAt: created.revokedAt,
+      };
+    },
+
+    async findValidByTokenHash(tokenHash: string) {
+      await ensureMongoConnected();
+      const record = await SessionModel.findOne({ tokenHash }).exec();
+      if (!record || record.revokedAt || record.expiresAt <= new Date()) {
+        return null;
+      }
+      const user = await UserModel.findById(record.userId).exec();
+      if (!user) return null;
+
+      return {
+        session: {
+          id: String(record._id),
+          userId: String(record.userId),
+          tokenHash: record.tokenHash,
+          csrfToken: record.csrfToken,
+          expiresAt: record.expiresAt,
+          revokedAt: record.revokedAt,
+        },
+        user: {
+          id: String(user._id),
+          email: user.email,
+          name: user.name,
+          role: user.role as UserRole,
+          createdAt: user.createdAt.toISOString(),
+        },
+      };
+    },
+
+    async revokeByTokenHash(tokenHash: string): Promise<void> {
+      await ensureMongoConnected();
+      await SessionModel.updateOne(
+        { tokenHash, revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      ).exec();
+    },
+  };
+
+  const themeRepo = {
+    async getActive(): Promise<ThemeConfig | null> {
+      await ensureMongoConnected();
+      const doc = await ThemeConfigModel.findById('active').exec();
+      if (!doc) return null;
+      const parsed = ThemeConfigSchema.safeParse(doc.config);
+      return parsed.success ? parsed.data : null;
+    },
+
+    async upsert(config: ThemeConfig): Promise<ThemeConfig> {
+      await ensureMongoConnected();
+      const doc = await ThemeConfigModel.findOneAndUpdate(
+        { _id: 'active' },
+        { $set: { config } },
+        { upsert: true, new: true }
+      ).exec();
+      return ThemeConfigSchema.parse(doc.config);
+    },
+  };
+
+  return { userRepo, sessionRepo, themeRepo };
+}
+
+export function createMongoNoteRepository() {
+  return {
+    async listByAuthor(authorId: string): Promise<NoteDto[]> {
+      await ensureMongoConnected();
+      const rows = await NoteModel.find({ authorId }).sort({ createdAt: -1 }).exec();
+      return rows.map((row) => ({
+        id: String(row._id),
+        title: row.title,
+        content: row.content,
+        authorId: row.authorId,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    },
+
+    async create(authorId: string, input: CreateNoteInput): Promise<NoteDto> {
+      await ensureMongoConnected();
+      const row = await NoteModel.create({
+        title: input.title,
+        content: input.content,
+        authorId,
+      });
+      return {
+        id: String(row._id),
+        title: row.title,
+        content: row.content,
+        authorId: row.authorId,
+        createdAt: row.createdAt.toISOString(),
+      };
+    },
+  };
+}

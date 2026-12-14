@@ -1,0 +1,41 @@
+{
+  "name": "create-web-starter",
+  "version": "0.1.0",
+  "description": "Modular full-stack web application generator (Next.js, Express/NestJS, PostgreSQL/MongoDB, Redis, Tailwind CSS v4).",
+  "license": "MIT",
+  "bin": {
+    "create-web-starter": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "vp pack",
+    "prepack": "node scripts/prepare-pack.mjs pre",
+    "postpack": "node scripts/prepare-pack.mjs post",
+    "typecheck": "tsc --noEmit",
+    "test": "vp test --run",
+    "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('templates',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@clack/prompts": "catalog:",
+    "citty": "catalog:",
+    "picocolors": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@web-starter/generator-core": "workspace:*",
+    "@web-starter/schemas": "workspace:*",
+    "@web-starter/shared-config": "workspace:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  }
+}

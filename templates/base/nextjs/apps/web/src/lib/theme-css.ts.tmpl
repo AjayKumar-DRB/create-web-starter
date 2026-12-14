@@ -1,0 +1,172 @@
+import { DEFAULT_THEME_CONFIG, ThemeConfigSchema } from '{{PROJECT_SCOPE}}/validation';
+import type { ThemeColors, ThemeConfig } from '{{PROJECT_SCOPE}}/validation';
+import { FONT_CATALOG } from './fonts';
+
+export const THEME_STORAGE_MODE_COOKIE = 'ds_mode';
+
+const SHADOW_MAP: Record<ThemeConfig['layout']['shadowPreset'], string> = {
+  none: 'none',
+  subtle: '0 1px 2px rgba(16, 16, 20, 0.06)',
+  elevated: '0 8px 24px rgba(16, 16, 20, 0.14)',
+};
+
+function linearizeChannel(channel255: number): number {
+  const c = channel255 / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * Computes WCAG 2.1 relative luminance for a 6-digit sRGB hex color.
+ */
+export function getRelativeLuminance(hex: string): number {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return 0;
+  }
+  const r = linearizeChannel(Number.parseInt(clean.slice(0, 2), 16));
+  const g = linearizeChannel(Number.parseInt(clean.slice(2, 4), 16));
+  const b = linearizeChannel(Number.parseInt(clean.slice(4, 6), 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const lumA = getRelativeLuminance(hexA);
+  const lumB = getRelativeLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * Selects #000000 or #ffffff for maximum WCAG AA/AAA text contrast (>= 4.58:1 on all opaque sRGB hexes).
+ */
+export function getWcagContrastForeground(backgroundHex: string): '#000000' | '#ffffff' {
+  const contrastWhite = getContrastRatio(backgroundHex, '#ffffff');
+  const contrastBlack = getContrastRatio(backgroundHex, '#000000');
+  return contrastWhite >= contrastBlack ? '#ffffff' : '#000000';
+}
+
+function colorVars(colors: ThemeColors, layout: ThemeConfig['layout']): Record<string, string> {
+  const primaryFg = getWcagContrastForeground(colors.primary);
+  const secondaryFg = getWcagContrastForeground(colors.secondary);
+  const accentFg = getWcagContrastForeground(colors.accent);
+  const successFg = getWcagContrastForeground(colors.success);
+  const warningFg = getWcagContrastForeground(colors.warning);
+  const errorFg = getWcagContrastForeground(colors.error);
+
+  let buttonBg = colors.primary;
+  let buttonFg: string = primaryFg;
+  let buttonBorder = colors.primary;
+
+  if (layout.buttonStyle === 'outline') {
+    buttonBg = 'transparent';
+    buttonFg =
+      getContrastRatio(colors.primary, colors.card) >= 4.5 ? colors.primary : colors.foreground;
+    buttonBorder = colors.primary;
+  } else if (layout.buttonStyle === 'soft') {
+    buttonBg = colors.secondary;
+    buttonFg = secondaryFg;
+    buttonBorder = colors.border;
+  }
+
+  let cardBg = colors.card;
+  let cardBorder = colors.border;
+  let cardShadow = SHADOW_MAP[layout.shadowPreset];
+  if (layout.cardStyle === 'elevated') {
+    cardBorder = 'transparent';
+    cardShadow =
+      layout.shadowPreset === 'none' ? SHADOW_MAP.elevated : SHADOW_MAP[layout.shadowPreset];
+  } else if (layout.cardStyle === 'flat') {
+    cardBg = colors.surface;
+    cardShadow = 'none';
+  }
+
+  const inputBg = layout.inputStyle === 'filled' ? colors.muted : colors.background;
+  const inputBorder = layout.inputStyle === 'filled' ? 'transparent' : colors.border;
+
+  return {
+    '--ds-color-primary': colors.primary,
+    '--ds-color-primary-foreground': primaryFg,
+    '--ds-color-secondary': colors.secondary,
+    '--ds-color-secondary-foreground': secondaryFg,
+    '--ds-color-accent': colors.accent,
+    '--ds-color-accent-foreground': accentFg,
+    '--ds-color-background': colors.background,
+    '--ds-color-foreground': colors.foreground,
+    '--ds-color-surface': colors.surface,
+    '--ds-color-card': colors.card,
+    '--ds-color-border': colors.border,
+    '--ds-color-muted': colors.muted,
+    '--ds-color-success': colors.success,
+    '--ds-color-success-foreground': successFg,
+    '--ds-color-warning': colors.warning,
+    '--ds-color-warning-foreground': warningFg,
+    '--ds-color-error': colors.error,
+    '--ds-color-error-foreground': errorFg,
+    '--ds-button-bg': buttonBg,
+    '--ds-button-fg': buttonFg,
+    '--ds-button-border': buttonBorder,
+    '--ds-card-bg': cardBg,
+    '--ds-card-border': cardBorder,
+    '--ds-card-shadow': cardShadow,
+    '--ds-input-bg': inputBg,
+    '--ds-input-border': inputBorder,
+  };
+}
+
+export function buildSharedTokenVars(theme: ThemeConfig): Record<string, string> {
+  const safe = ThemeConfigSchema.safeParse(theme).data ?? DEFAULT_THEME_CONFIG;
+  return {
+    '--ds-font-primary': FONT_CATALOG[safe.typography.primaryFont].cssValue,
+    '--ds-font-secondary': FONT_CATALOG[safe.typography.secondaryFont].cssValue,
+    '--ds-text-base': `${safe.typography.baseFontSize}px`,
+    '--ds-heading-scale': String(safe.typography.headingScale),
+    '--ds-heading-weight': safe.typography.headingWeight,
+    '--ds-body-weight': safe.typography.bodyWeight,
+    '--ds-line-height': String(safe.typography.bodyLineHeight),
+    '--ds-radius-default': `${safe.layout.defaultRadius}px`,
+    '--ds-radius-button': `${safe.layout.buttonRadius}px`,
+    '--ds-radius-card': `${safe.layout.cardRadius}px`,
+    '--ds-radius-input': `${safe.layout.inputRadius}px`,
+    '--ds-space-unit': `${safe.layout.spacingUnit}px`,
+    '--ds-container-width': `${safe.layout.containerWidth}px`,
+    '--ds-shadow-card': SHADOW_MAP[safe.layout.shadowPreset],
+  };
+}
+
+function formatCssRule(selector: string, vars: Record<string, string>): string {
+  const body = Object.entries(vars)
+    .map(([k, v]) => `  ${k}: ${v};`)
+    .join('\n');
+  return `${selector} {\n${body}\n}`;
+}
+
+export function buildSsrThemeStyleSheet(theme: ThemeConfig): string {
+  const safe = ThemeConfigSchema.safeParse(theme).data ?? DEFAULT_THEME_CONFIG;
+  const lightVars = {
+    ...colorVars(safe.light, safe.layout),
+    ...buildSharedTokenVars(safe),
+  };
+  const darkVars = colorVars(safe.dark, safe.layout);
+  return `${formatCssRule(':root', lightVars)}\n${formatCssRule('[data-theme="dark"]', darkVars)}`;
+}
+
+export function applyThemeToDocument(theme: ThemeConfig, mode: 'light' | 'dark'): void {
+  if (typeof document === 'undefined') return;
+  const safe = ThemeConfigSchema.safeParse(theme).data ?? DEFAULT_THEME_CONFIG;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', mode);
+  root.setAttribute('data-button-style', safe.layout.buttonStyle);
+  root.setAttribute('data-input-style', safe.layout.inputStyle);
+  root.setAttribute('data-card-style', safe.layout.cardStyle);
+
+  const activeColors = mode === 'dark' ? safe.dark : safe.light;
+  const allVars = {
+    ...colorVars(activeColors, safe.layout),
+    ...buildSharedTokenVars(safe),
+  };
+
+  for (const [key, value] of Object.entries(allVars)) {
+    root.style.setProperty(key, value);
+  }
+}

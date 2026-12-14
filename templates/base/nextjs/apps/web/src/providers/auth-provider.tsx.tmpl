@@ -1,0 +1,74 @@
+'use client';
+
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { apiRequest, setClientCsrfToken } from '@/services/api-client';
+
+interface AuthContextValue {
+  user: UserDto | null;
+  loading: boolean;
+  setSession: (user: UserDto | null, csrfToken?: string | null) => void;
+  refresh: () => Promise<void>;
+  logout: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<UserDto | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const setSession = useCallback((nextUser: UserDto | null, csrfToken?: string | null) => {
+    setUser(nextUser);
+    if (csrfToken !== undefined) {
+      setClientCsrfToken(csrfToken);
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await apiRequest<{ user: UserDto; csrfToken: string }>('/auth/me');
+      setSession(data.user, data.csrfToken);
+    } catch {
+      setSession(null, null);
+    } finally {
+      setLoading(false);
+    }
+  }, [setSession]);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{ user: UserDto; csrfToken: string }>('/auth/me')
+      .then((data) => {
+        if (active) setSession(data.user, data.csrfToken);
+      })
+      .catch(() => {
+        if (active) setSession(null, null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [setSession]);
+
+  const logout = useCallback(async () => {
+    await apiRequest('/auth/logout', { method: 'POST' });
+    setSession(null, null);
+  }, [setSession]);
+
+  return (
+    <AuthContext.Provider value={{ user, loading, setSession, refresh, logout }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
+  }
+  return ctx;
+}

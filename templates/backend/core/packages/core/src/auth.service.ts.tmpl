@@ -1,0 +1,182 @@
+import crypto from 'node:crypto';
+import { hash, verify } from '@node-rs/argon2';
+import type { LoginInput, RegisterInput, UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { ConflictError, TooManyRequestsError, UnauthorizedError } from './errors.js';
+import type { CacheStore, RateLimiter, SessionRepository, UserRepository } from './ports.js';
+
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const SESSION_CACHE_TTL_SECONDS = 300; // 5 minutes read-through cache when Redis is enabled
+
+export function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export class AuthService {
+  constructor(
+    private readonly users: UserRepository,
+    private readonly sessions: SessionRepository,
+    private readonly cache: CacheStore,
+    private readonly rateLimiter: RateLimiter
+  ) {}
+
+  async register(
+    input: RegisterInput,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ): Promise<{ user: UserDto; rawToken: string; csrfToken: string; expiresAt: Date }> {
+    const limitCheck = await this.rateLimiter.consume(
+      `auth:register:${meta.ipAddress ?? 'unknown'}`,
+      10,
+      60
+    );
+    if (!limitCheck.allowed) {
+      throw new TooManyRequestsError('Too many registration attempts');
+    }
+
+    const existing = await this.users.findByEmail(input.email);
+    if (existing) {
+      throw new ConflictError('An account with that email already exists');
+    }
+
+    const passwordHash = await hash(input.password, {
+      memoryCost: 19456,
+      timeCost: 2,
+      parallelism: 1,
+    });
+
+    // Public registration strictly assigns USER role
+    const user = await this.users.create({
+      email: input.email,
+      name: input.name,
+      passwordHash,
+      role: 'USER',
+    });
+
+    const session = await this.issueSession(user.id, meta);
+    return { user, ...session };
+  }
+
+  async login(
+    input: LoginInput,
+    meta: { ipAddress?: string; userAgent?: string } = {}
+  ): Promise<{ user: UserDto; rawToken: string; csrfToken: string; expiresAt: Date }> {
+    const limitCheck = await this.rateLimiter.consume(
+      `auth:login:${meta.ipAddress ?? 'unknown'}:${input.email}`,
+      10,
+      60
+    );
+    if (!limitCheck.allowed) {
+      throw new TooManyRequestsError('Too many login attempts');
+    }
+
+    const stored = await this.users.findByEmail(input.email);
+    if (!stored) {
+      throw new UnauthorizedError('Invalid email or password');
+    }
+
+    const valid = await verify(stored.passwordHash, input.password).catch(() => false);
+    if (!valid) {
+      throw new UnauthorizedError('Invalid email or password');
+    }
+
+    const user: UserDto = {
+      id: stored.id,
+      email: stored.email,
+      name: stored.name,
+      role: stored.role,
+      createdAt: stored.createdAt,
+    };
+
+    const session = await this.issueSession(user.id, meta);
+    return { user, ...session };
+  }
+
+  async validateSession(rawToken: string): Promise<{ user: UserDto; csrfToken: string }> {
+    if (!rawToken) {
+      throw new UnauthorizedError('Missing session cookie');
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const cacheKey = `session:${tokenHash}`;
+    const cached = await this.cache.get<{ user: UserDto; csrfToken: string; expiresAt: string }>(
+      cacheKey
+    );
+    if (cached && new Date(cached.expiresAt) > new Date()) {
+      return { user: cached.user, csrfToken: cached.csrfToken };
+    }
+
+    const found = await this.sessions.findValidByTokenHash(tokenHash);
+    if (!found) {
+      throw new UnauthorizedError('Invalid or expired session');
+    }
+
+    await this.cache.set(
+      cacheKey,
+      {
+        user: found.user,
+        csrfToken: found.session.csrfToken,
+        expiresAt: found.session.expiresAt.toISOString(),
+      },
+      SESSION_CACHE_TTL_SECONDS
+    );
+
+    return { user: found.user, csrfToken: found.session.csrfToken };
+  }
+
+  async logout(rawToken: string | undefined): Promise<void> {
+    if (!rawToken) return;
+    const tokenHash = hashToken(rawToken);
+    await this.sessions.revokeByTokenHash(tokenHash);
+    await this.cache.del(`session:${tokenHash}`);
+  }
+
+  async createSeedAdmin(input: {
+    email: string;
+    password: string;
+    name: string;
+  }): Promise<UserDto> {
+    const existing = await this.users.findByEmail(input.email.toLowerCase());
+    if (existing) {
+      return {
+        id: existing.id,
+        email: existing.email,
+        name: existing.name,
+        role: existing.role,
+        createdAt: existing.createdAt,
+      };
+    }
+
+    const passwordHash = await hash(input.password, {
+      memoryCost: 19456,
+      timeCost: 2,
+      parallelism: 1,
+    });
+
+    return this.users.create({
+      email: input.email.toLowerCase(),
+      name: input.name,
+      passwordHash,
+      role: 'ADMIN',
+    });
+  }
+
+  private async issueSession(
+    userId: string,
+    meta: { ipAddress?: string; userAgent?: string }
+  ): Promise<{ rawToken: string; csrfToken: string; expiresAt: Date }> {
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const csrfToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+    await this.sessions.create({
+      userId,
+      tokenHash,
+      csrfToken,
+      expiresAt,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return { rawToken, csrfToken, expiresAt };
+  }
+}

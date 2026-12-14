@@ -1,0 +1,52 @@
+import { Controller, Get, Inject, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import { type AuthService, SESSION_COOKIE_NAME } from '{{PROJECT_SCOPE}}/core';
+import { checkAllServicesHealth } from '{{PROJECT_SCOPE}}/database';
+import { TOKENS } from '../../common/tokens.js';
+
+@Controller('api/v1/health')
+export class HealthController {
+  constructor(
+    @Inject(TOKENS.AUTH_SERVICE) private readonly authService: AuthService,
+    @Inject(TOKENS.APP_ENV) private readonly env: AppEnv
+  ) {}
+
+  @Get()
+  async check(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const checks = await checkAllServicesHealth();
+    const primaryDown = checks[this.env.DATABASE_PRIMARY] === 'down';
+    const allUp = Object.values(checks).every((s) => s === 'up');
+    const status = primaryDown ? 'unavailable' : allUp ? 'ok' : 'degraded';
+
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const rawToken = cookies?.[SESSION_COOKIE_NAME];
+    let includeDetails = false;
+    if (rawToken) {
+      try {
+        await this.authService.validateSession(rawToken);
+        includeDetails = true;
+      } catch {
+        includeDetails = false;
+      }
+    }
+
+    const message =
+      status === 'ok'
+        ? 'All services healthy'
+        : status === 'unavailable'
+          ? 'Primary database unavailable'
+          : 'One or more services degraded';
+
+    res.status(status === 'ok' ? 200 : 503);
+    return {
+      success: status === 'ok',
+      message,
+      data: {
+        status,
+        timestamp: new Date().toISOString(),
+        ...(includeDetails ? { checks } : {}),
+      },
+    };
+  }
+}

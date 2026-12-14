@@ -1,0 +1,376 @@
+import 'reflect-metadata';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  DEFAULT_THEME_CONFIG,
+  type ThemeConfig,
+  type UserDto,
+  type UserRole,
+} from '{{PROJECT_SCOPE}}/validation';
+import {
+  InMemoryRateLimiter,
+  NoopCacheStore,
+  type RuntimeContainer,
+  type StoredSession,
+  type StoredUser,
+} from '{{PROJECT_SCOPE}}/core';
+import { AppModule } from '../src/app.module.js';
+import { TOKENS } from '../src/common/tokens.js';
+import { configureNestApp } from '../src/configure-app.js';
+
+function createInMemoryContainer(): RuntimeContainer & {
+  expireAllSessions(): void;
+} {
+  const users = new Map<string, StoredUser>();
+  const sessions = new Map<string, StoredSession>();
+  let activeTheme: ThemeConfig | null = null;
+  let seq = 1;
+
+  return {
+    expireAllSessions() {
+      const past = new Date(Date.now() - 60_000);
+      for (const s of sessions.values()) {
+        s.expiresAt = past;
+      }
+    },
+    userRepo: {
+      async findByEmail(email) {
+        for (const u of users.values()) {
+          if (u.email === email.toLowerCase()) return u;
+        }
+        return null;
+      },
+      async findById(id) {
+        const u = users.get(id);
+        if (!u) return null;
+        return { id: u.id, email: u.email, name: u.name, role: u.role, createdAt: u.createdAt };
+      },
+      async create(input: { email: string; name: string; passwordHash: string; role: UserRole }) {
+        const id = `u_${seq++}`;
+        const stored: StoredUser = {
+          id,
+          email: input.email.toLowerCase(),
+          name: input.name,
+          passwordHash: input.passwordHash,
+          role: input.role,
+          createdAt: new Date().toISOString(),
+        };
+        users.set(id, stored);
+        const dto: UserDto = {
+          id: stored.id,
+          email: stored.email,
+          name: stored.name,
+          role: stored.role,
+          createdAt: stored.createdAt,
+        };
+        return dto;
+      },
+    },
+    sessionRepo: {
+      async create(input) {
+        const record: StoredSession = {
+          id: `s_${seq++}`,
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          csrfToken: input.csrfToken,
+          expiresAt: input.expiresAt,
+          revokedAt: null,
+        };
+        sessions.set(input.tokenHash, record);
+        return record;
+      },
+      async findValidByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        const u = users.get(s.userId);
+        if (!u) return null;
+        return {
+          session: s,
+          user: { id: u.id, email: u.email, name: u.name, role: u.role, createdAt: u.createdAt },
+        };
+      },
+      async revokeByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (s) s.revokedAt = new Date();
+      },
+    },
+    themeRepo: {
+      async getActive() {
+        return activeTheme;
+      },
+      async upsert(config) {
+        activeTheme = config;
+        return config;
+      },
+    },
+    noteRepo: null,
+    cache: new NoopCacheStore(),
+    rateLimiter: new InMemoryRateLimiter(),
+  };
+}
+
+function extractCsrfToken(body: unknown): string {
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'data' in body &&
+    typeof body.data === 'object' &&
+    body.data !== null &&
+    'csrfToken' in body.data &&
+    typeof body.data.csrfToken === 'string'
+  ) {
+    return body.data.csrfToken;
+  }
+  return '';
+}
+
+async function runNestProxyProbe(trustProxyRaw: string) {
+  const seenKeys: string[] = [];
+  const base = createInMemoryContainer();
+  const baseLimiter = new InMemoryRateLimiter();
+  const container: RuntimeContainer = {
+    ...base,
+    rateLimiter: {
+      async consume(key, limit, windowSeconds) {
+        seenKeys.push(key);
+        return baseLimiter.consume(key, limit, windowSeconds);
+      },
+    },
+  };
+  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw });
+  const moduleRef = await Test.createTestingModule({
+    imports: [AppModule.register(container, env)],
+  }).compile();
+  const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+  configureNestApp(nestApp, env);
+  await nestApp.init();
+  await nestApp.listen(0);
+  const url = await nestApp.getUrl();
+  const httpServer = nestApp.getHttpAdapter().getInstance() as { get(k: string): unknown };
+  const trustProxySetting = httpServer.get('trust proxy');
+  try {
+    await request(url)
+      .post('/api/v1/auth/login')
+      .set('X-Forwarded-For', '192.0.2.5, 198.51.100.1, 203.0.113.10')
+      .send({ email: 'nobody@example.com', password: 'WrongPassword123!' });
+    return { trustProxySetting, key: seenKeys[0] ?? '' };
+  } finally {
+    await nestApp.close();
+  }
+}
+
+describe('NestJS API Auth & Theme Contract', () => {
+  let appUrl: string;
+  let closeApp: () => Promise<void>;
+  let seedAdmin: (input: { email: string; password: string; name: string }) => Promise<UserDto>;
+
+  beforeAll(async () => {
+    const container = createInMemoryContainer();
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.register(container)],
+    }).compile();
+
+    const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+    configureNestApp(nestApp, loadEnv());
+    await nestApp.init();
+    await nestApp.listen(0);
+    appUrl = await nestApp.getUrl();
+    const authService = moduleRef.get(TOKENS.AUTH_SERVICE);
+    seedAdmin = (input) => authService.createSeedAdmin(input);
+    closeApp = () => nestApp.close();
+  });
+
+  afterAll(async () => {
+    await closeApp();
+  });
+
+  it('matches Express auth, RBAC, theme, and logout contract identically', async () => {
+    const reg = await request(appUrl)
+      .post('/api/v1/auth/register')
+      .send({ email: 'user@example.com', password: 'Password123!', name: 'Test User' });
+    expect(reg.status).toBe(201);
+    expect(reg.body.data.user.role).toBe('USER');
+    const userCookie = reg.headers['set-cookie'];
+
+    const me = await request(appUrl).get('/api/v1/auth/me').set('Cookie', userCookie);
+    expect(me.status).toBe(200);
+
+    const forbidden = await request(appUrl)
+      .patch('/api/v1/theme')
+      .set('Cookie', userCookie)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#111111' } });
+    expect(forbidden.status).toBe(403);
+
+    await seedAdmin({
+      email: 'admin@example.com',
+      password: 'AdminPassword123!',
+      name: 'Admin User',
+    });
+    const adminLogin = await request(appUrl)
+      .post('/api/v1/auth/login')
+      .send({ email: 'admin@example.com', password: 'AdminPassword123!' });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = adminLogin.headers['set-cookie'];
+
+    const patchTheme = await request(appUrl)
+      .patch('/api/v1/theme')
+      .set('Cookie', adminCookie)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#2563eb' } });
+    expect(patchTheme.status).toBe(200);
+    expect(patchTheme.body.data.light.primary).toBe('#2563eb');
+
+    const logout = await request(appUrl).post('/api/v1/auth/logout').set('Cookie', userCookie);
+    expect(logout.status).toBe(200);
+    const meAfter = await request(appUrl).get('/api/v1/auth/me').set('Cookie', userCookie);
+    expect(meAfter.status).toBe(401);
+  });
+
+  it('enforces logout CSRF rules across all 6 session states in cross-origin mode', async () => {
+    const container = createInMemoryContainer();
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      AUTH_DEPLOYMENT_MODE: 'cross-origin',
+      APP_ORIGIN: 'https://app.example.com',
+      CORS_ORIGIN: 'https://app.example.com',
+    });
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.register(container, env)],
+    }).compile();
+    const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+    configureNestApp(nestApp, env);
+    await nestApp.init();
+    await nestApp.listen(0);
+    const url = await nestApp.getUrl();
+
+    try {
+      // 1. No session -> idempotent 200
+      const noSession = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com');
+      expect(noSession.status).toBe(200);
+
+      const reg = await request(url)
+        .post('/api/v1/auth/register')
+        .set('Origin', 'https://app.example.com')
+        .send({ email: 'csrf@example.com', password: 'Password123!', name: 'Csrf User' });
+      expect(reg.status).toBe(201);
+      const cookie = reg.headers['set-cookie'];
+      const csrfToken = extractCsrfToken(reg.body);
+
+      // 2. Valid session without CSRF token -> 403, session intact
+      const missingCsrf = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com')
+        .set('Cookie', cookie);
+      expect(missingCsrf.status).toBe(403);
+      expect((await request(url).get('/api/v1/auth/me').set('Cookie', cookie)).status).toBe(200);
+
+      // 3. Valid session with invalid CSRF token -> 403, session intact
+      const wrongCsrf = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com')
+        .set('Cookie', cookie)
+        .set('X-CSRF-Token', 'wrong-token');
+      expect(wrongCsrf.status).toBe(403);
+      expect((await request(url).get('/api/v1/auth/me').set('Cookie', cookie)).status).toBe(200);
+
+      // 4. Valid session with valid CSRF token -> 200, session revoked
+      const validLogout = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com')
+        .set('Cookie', cookie)
+        .set('X-CSRF-Token', csrfToken);
+      expect(validLogout.status).toBe(200);
+
+      // 5. Revoked session -> idempotent 200
+      const revokedLogout = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com')
+        .set('Cookie', cookie);
+      expect(revokedLogout.status).toBe(200);
+
+      // 6. Expired session -> idempotent 200
+      const reg2 = await request(url)
+        .post('/api/v1/auth/register')
+        .set('Origin', 'https://app.example.com')
+        .send({ email: 'exp@example.com', password: 'Password123!', name: 'Exp User' });
+      container.expireAllSessions();
+      const expiredLogout = await request(url)
+        .post('/api/v1/auth/logout')
+        .set('Origin', 'https://app.example.com')
+        .set('Cookie', reg2.headers['set-cookie']);
+      expect(expiredLogout.status).toBe(200);
+    } finally {
+      await nestApp.close();
+    }
+  });
+
+  it('respects TRUST_PROXY hop configuration identically to Express', async () => {
+    const disabled = await runNestProxyProbe('false');
+    expect(disabled.trustProxySetting).toBe(false);
+    expect(disabled.key).not.toContain('203.0.113.10');
+
+    const oneHop = await runNestProxyProbe('1');
+    expect(oneHop.trustProxySetting).toBe(1);
+    expect(oneHop.key).toContain('203.0.113.10');
+    expect(oneHop.key).not.toContain('192.0.2.5');
+
+    const twoHops = await runNestProxyProbe('2');
+    expect(twoHops.trustProxySetting).toBe(2);
+    expect(twoHops.key).toContain('198.51.100.1');
+    expect(twoHops.key).not.toContain('192.0.2.5');
+  });
+
+  it('hides detailed health checks when unauthenticated and isolates secondary DB outages to 503', async () => {
+    const base = createInMemoryContainer();
+    const failingSecondary: RuntimeContainer = {
+      ...base,
+      noteRepo: {
+        async listByAuthor() {
+          const err = new Error('MongoDB temporarily unavailable');
+          err.name = 'MongoNetworkError';
+          throw err;
+        },
+        async create() {
+          const err = new Error('MongoDB temporarily unavailable');
+          err.name = 'MongoNetworkError';
+          throw err;
+        },
+      },
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.register(failingSecondary)],
+    }).compile();
+    const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+    configureNestApp(nestApp, loadEnv());
+    await nestApp.init();
+    await nestApp.listen(0);
+    const url = await nestApp.getUrl();
+
+    try {
+      const reg = await request(url)
+        .post('/api/v1/auth/register')
+        .send({ email: 'iso@example.com', password: 'Password123!', name: 'Iso User' });
+      expect(reg.status).toBe(201);
+      const cookie = reg.headers['set-cookie'];
+
+      const anonHealth = await request(url).get('/api/v1/health');
+      expect(anonHealth.body.data.checks).toBeUndefined();
+
+      const authHealth = await request(url).get('/api/v1/health').set('Cookie', cookie);
+      expect(authHealth.body.data.checks).toBeDefined();
+
+      const notesOutage = await request(url).get('/api/v1/notes').set('Cookie', cookie);
+      expect(notesOutage.status).toBe(503);
+      expect(notesOutage.body.error.code).toBe('SERVICE_UNAVAILABLE');
+
+      const meStillWorks = await request(url).get('/api/v1/auth/me').set('Cookie', cookie);
+      expect(meStillWorks.status).toBe(200);
+    } finally {
+      await nestApp.close();
+    }
+  });
+});

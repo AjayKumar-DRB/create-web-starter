@@ -1,0 +1,26 @@
+{
+  "name": "web-starter-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp run -r build",
+    "check": "vp check",
+    "check:fix": "vp check --fix",
+    "typecheck": "vp run -r typecheck",
+    "test": "vp run -r test",
+    "test:matrix": "tsx tests/matrix/run-matrix.ts",
+    "clean": "vp run -r clean"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@web-starter/generator-core": "workspace:*",
+    "@web-starter/schemas": "workspace:*",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0",
+    "pnpm": ">=10.0.0"
+  }
+}

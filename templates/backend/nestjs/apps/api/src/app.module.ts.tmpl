@@ -1,0 +1,63 @@
+import { type DynamicModule, Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { type AppEnv, loadEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  AuthService,
+  NotesService,
+  type RuntimeContainer,
+  ThemeService,
+  createRuntimeContainer,
+} from '{{PROJECT_SCOPE}}/core';
+import { AppExceptionFilter } from './common/app-exception.filter.js';
+import { TOKENS } from './common/tokens.js';
+import { AuthController } from './modules/auth/auth.controller.js';
+import { HealthController } from './modules/health/health.controller.js';
+import { NotesController } from './modules/notes/notes.controller.js';
+import { ThemeController } from './modules/theme/theme.controller.js';
+import { CsrfAndOriginGuard, RolesGuard, SessionAuthGuard } from './security/guards.js';
+
+@Module({})
+export class AppModule {
+  static register(customContainer?: RuntimeContainer, customEnv?: AppEnv): DynamicModule {
+    return {
+      module: AppModule,
+      controllers: [AuthController, ThemeController, HealthController, NotesController],
+      providers: [
+        {
+          provide: TOKENS.APP_ENV,
+          useFactory: (): AppEnv => customEnv ?? loadEnv(),
+        },
+        {
+          provide: TOKENS.CONTAINER,
+          useFactory: (): RuntimeContainer => customContainer ?? createRuntimeContainer(),
+        },
+        {
+          provide: TOKENS.AUTH_SERVICE,
+          inject: [TOKENS.CONTAINER],
+          useFactory: (c: RuntimeContainer) =>
+            new AuthService(c.userRepo, c.sessionRepo, c.cache, c.rateLimiter),
+        },
+        {
+          provide: TOKENS.THEME_SERVICE,
+          inject: [TOKENS.CONTAINER],
+          useFactory: (c: RuntimeContainer) => new ThemeService(c.themeRepo, c.cache),
+        },
+        {
+          provide: TOKENS.NOTES_SERVICE,
+          inject: [TOKENS.CONTAINER],
+          useFactory: (c: RuntimeContainer) => new NotesService(c.noteRepo),
+        },
+        SessionAuthGuard,
+        RolesGuard,
+        {
+          provide: APP_GUARD,
+          useClass: CsrfAndOriginGuard,
+        },
+        {
+          provide: APP_FILTER,
+          useClass: AppExceptionFilter,
+        },
+      ],
+    };
+  }
+}

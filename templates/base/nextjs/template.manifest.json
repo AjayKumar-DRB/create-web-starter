@@ -1,0 +1,18 @@
+{
+  "id": "base/nextjs",
+  "description": "Next.js 16 App Router + React 19 + Tailwind CSS v4 + shared validation & config packages",
+  "catalogAdditions": {
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@playwright/test": "^1.66.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@vitejs/plugin-react": "^4.5.2",
+    "jsdom": "^26.1.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0"
+  }
+}

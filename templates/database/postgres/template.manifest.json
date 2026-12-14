@@ -1,0 +1,51 @@
+{
+  "id": "database/postgres",
+  "description": "PostgreSQL integration via Prisma 7 and @prisma/adapter-pg",
+  "catalogAdditions": {
+    "prisma": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@prisma/adapter-pg": "^7.10.1",
+    "pg": "^8.23.1",
+    "@types/pg": "^8.23.1"
+  },
+  "packageMerges": {
+    "package.json": {
+      "scripts": {
+        "db:generate": "pnpm --filter {{PROJECT_SCOPE}}/database db:generate",
+        "db:migrate": "pnpm --filter {{PROJECT_SCOPE}}/database db:migrate",
+        "db:deploy": "pnpm --filter {{PROJECT_SCOPE}}/database db:deploy"
+      }
+    },
+    "packages/database/package.json": {
+      "scripts": {
+        "db:generate": "prisma generate",
+        "db:migrate": "prisma migrate dev",
+        "db:deploy": "prisma migrate deploy",
+        "build": "prisma generate && vp pack"
+      },
+      "dependencies": {
+        "@prisma/adapter-pg": "catalog:",
+        "@prisma/client": "catalog:",
+        "pg": "catalog:"
+      },
+      "devDependencies": {
+        "@types/pg": "catalog:",
+        "prisma": "catalog:"
+      }
+    }
+  },
+  "envVars": [
+    {
+      "key": "POSTGRES_URL",
+      "value": "postgresql://postgres:postgres@localhost:5432/{{PROJECT_NAME}}?schema=public",
+      "comment": "PostgreSQL connection string"
+    }
+  ],
+  "dockerServices": [
+    {
+      "serviceName": "postgres",
+      "volumeName": "postgres_data",
+      "yaml": "  postgres:\n    image: postgres:17-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '5432:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+    }
+  ]
+}

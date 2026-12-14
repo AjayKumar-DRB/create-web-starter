@@ -1,0 +1,25 @@
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import { connectAllServices, disconnectAllServices } from '{{PROJECT_SCOPE}}/database';
+import { createApp } from './app.js';
+
+async function bootstrap() {
+  const env = loadEnv();
+  await connectAllServices();
+
+  const { app } = createApp();
+  const server = app.listen(env.API_PORT, () => {
+    console.log(`[Express API] Listening on http://localhost:${env.API_PORT}`);
+  });
+
+  const shutdown = async () => {
+    server.close(async () => {
+      await disconnectAllServices();
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}
+
+void bootstrap();

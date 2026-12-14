@@ -1,0 +1,184 @@
+import {
+  ThemeConfigSchema,
+  type CreateNoteInput,
+  type NoteDto,
+  type ThemeConfig,
+  type UserDto,
+  type UserRole,
+} from '{{PROJECT_SCOPE}}/validation';
+import { getPrismaClient } from './client.js';
+
+export function createPostgresRepositories() {
+  const prisma = getPrismaClient();
+
+  const userRepo = {
+    async findByEmail(email: string) {
+      const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+      if (!user) return null;
+      return {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        passwordHash: user.passwordHash,
+        role: user.role,
+        createdAt: user.createdAt.toISOString(),
+      };
+    },
+
+    async findById(id: string): Promise<UserDto | null> {
+      const user = await prisma.user.findUnique({ where: { id } });
+      if (!user) return null;
+      return {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        createdAt: user.createdAt.toISOString(),
+      };
+    },
+
+    async create(input: {
+      email: string;
+      name: string;
+      passwordHash: string;
+      role: UserRole;
+    }): Promise<UserDto> {
+      const created = await prisma.user.create({
+        data: {
+          email: input.email.toLowerCase(),
+          name: input.name,
+          passwordHash: input.passwordHash,
+          role: input.role,
+        },
+      });
+      return {
+        id: created.id,
+        email: created.email,
+        name: created.name,
+        role: created.role,
+        createdAt: created.createdAt.toISOString(),
+      };
+    },
+  };
+
+  const sessionRepo = {
+    async create(input: {
+      userId: string;
+      tokenHash: string;
+      csrfToken: string;
+      expiresAt: Date;
+      userAgent?: string;
+      ipAddress?: string;
+    }) {
+      const session = await prisma.session.create({
+        data: {
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          csrfToken: input.csrfToken,
+          expiresAt: input.expiresAt,
+          userAgent: input.userAgent,
+          ipAddress: input.ipAddress,
+        },
+      });
+      return {
+        id: session.id,
+        userId: session.userId,
+        tokenHash: session.tokenHash,
+        csrfToken: session.csrfToken,
+        expiresAt: session.expiresAt,
+        revokedAt: session.revokedAt,
+      };
+    },
+
+    async findValidByTokenHash(tokenHash: string) {
+      const record = await prisma.session.findUnique({
+        where: { tokenHash },
+        include: { user: true },
+      });
+      if (!record || record.revokedAt || record.expiresAt <= new Date()) {
+        return null;
+      }
+      return {
+        session: {
+          id: record.id,
+          userId: record.userId,
+          tokenHash: record.tokenHash,
+          csrfToken: record.csrfToken,
+          expiresAt: record.expiresAt,
+          revokedAt: record.revokedAt,
+        },
+        user: {
+          id: record.user.id,
+          email: record.user.email,
+          name: record.user.name,
+          role: record.user.role,
+          createdAt: record.user.createdAt.toISOString(),
+        },
+      };
+    },
+
+    async revokeByTokenHash(tokenHash: string): Promise<void> {
+      await prisma.session.updateMany({
+        where: { tokenHash, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    },
+  };
+
+  const themeRepo = {
+    async getActive(): Promise<ThemeConfig | null> {
+      const record = await prisma.themeConfigRecord.findUnique({ where: { id: 'active' } });
+      if (!record) return null;
+      const parsed = ThemeConfigSchema.safeParse(record.config);
+      return parsed.success ? parsed.data : null;
+    },
+
+    async upsert(config: ThemeConfig): Promise<ThemeConfig> {
+      const saved = await prisma.themeConfigRecord.upsert({
+        where: { id: 'active' },
+        create: { id: 'active', config },
+        update: { config },
+      });
+      return ThemeConfigSchema.parse(saved.config);
+    },
+  };
+
+  return { userRepo, sessionRepo, themeRepo };
+}
+
+export function createPostgresNoteRepository() {
+  const prisma = getPrismaClient();
+
+  return {
+    async listByAuthor(authorId: string): Promise<NoteDto[]> {
+      const rows = await prisma.note.findMany({
+        where: { authorId },
+        orderBy: { createdAt: 'desc' },
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        content: row.content,
+        authorId: row.authorId,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    },
+
+    async create(authorId: string, input: CreateNoteInput): Promise<NoteDto> {
+      const row = await prisma.note.create({
+        data: {
+          title: input.title,
+          content: input.content,
+          authorId,
+        },
+      });
+      return {
+        id: row.id,
+        title: row.title,
+        content: row.content,
+        authorId: row.authorId,
+        createdAt: row.createdAt.toISOString(),
+      };
+    },
+  };
+}

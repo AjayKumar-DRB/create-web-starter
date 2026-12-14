@@ -1,0 +1,72 @@
+# {{PROJECT_NAME}}
+
+Full-stack monorepo scaffolded by **create-web-starter**.
+
+## Stack
+
+- **Frontend:** Next.js 16 (App Router, React 19, Turbopack) + Tailwind CSS v4
+- **Backend:** {{BACKEND}}
+- **Primary Database (Auth & Theme):** {{PRIMARY_DB}}
+- **Secondary Database:** {{SECONDARY_DB}}
+- **Redis:** {{HAS_REDIS}}
+- **Tooling:** pnpm workspaces + Vite+ (`vp check`, `vp test`, `vp run`)
+- **Node.js Baseline:** `^22.18.0 || ^24.11.0 || >=26.0.0` (see `.node-version`)
+
+## Quick Start
+
+```bash
+cp .env.example .env
+docker compose -f infrastructure/docker-compose.yml up -d
+pnpm install
+```
+
+If PostgreSQL is enabled:
+
+```bash
+pnpm db:migrate
+```
+
+Create the initial administrator account:
+
+```bash
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=StrongPassword123! pnpm --filter {{PROJECT_SCOPE}}/api seed:admin
+```
+
+Start frontend and backend concurrently:
+
+```bash
+pnpm dev
+```
+
+- Web: http://localhost:3000 (proxying `/api/v1/*` via `API_INTERNAL_URL` or `http://127.0.0.1:${API_PORT}`)
+- API Health: http://localhost:4000/api/v1/health
+
+### Reverse Proxy & Multi-Container Configuration
+
+- `API_INTERNAL_URL`: Server-only internal URL used by Next.js Server Components and `/api/v1/*` rewrites (defaults to `http://127.0.0.1:${API_PORT}`; set to e.g. `http://api:4000` in separate-container deployments).
+- `TRUST_PROXY`: Defaults to `false`. Set to a positive integer hop count (`1`, `2`, etc.) behind trusted reverse proxies so client IP detection and `Secure` cookie handling use the expected hop depth. Only set `TRUST_PROXY=true` if every hop reaching the backend is trusted and strips client-supplied `X-Forwarded-*` headers.
+
+## Key Scripts
+
+- `pnpm dev` — Run Next.js (`next dev --turbopack`) and API watch server concurrently via `vp run -r --parallel dev`.
+- `pnpm build` — Topological workspace build (`vp run -r build`).
+- `pnpm check` — Run Oxfmt, Oxlint, and TypeScript checks (`vp check`).
+- `pnpm test` — Run Vitest unit & Supertest API integration suites (`vp run -r test`).
+- `pnpm test:e2e` — Run Playwright end-to-end tests.
+- `pnpm clean` — Remove build outputs across all packages.
+
+## Authentication & Security
+
+- Passwords hashed with Argon2id (`@node-rs/argon2`).
+- Opaque random session tokens stored as SHA-256 hashes in `{{PRIMARY_DB}}`.
+- HTTP-only cookies (`ws_session`) with `SameSite=Lax` in `same-origin` proxy mode, conjunctive `Sec-Fetch-Site` + exact `Origin` checks, and `X-CSRF-Token` verification in `cross-origin` mode (`SameSite=None; Secure`).
+- Public `/register` always assigns `USER`. Promote/seed `ADMIN` via `seed:admin`.
+
+## Redis & Scaling Notes
+
+- When Redis is enabled (`ioredis`), theme responses, session lookups, and auth rate limits use shared Redis storage.
+- When Redis is disabled, the API uses single-instance in-memory rate limiting (`InMemoryRateLimiter`) and direct-DB reads (`NoopCacheStore`). In-memory rate limiting is intended for single-instance/development deployments and is **not** shared across horizontally scaled replicas.
+
+## Dynamic Theme Editor
+
+Visit `/settings/appearance` while signed in as `ADMIN` to customize colors, self-hosted `next/font/google` font families, radii, spacing, and shadows live with zero page-load flash.

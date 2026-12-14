@@ -1,0 +1,142 @@
+import crypto from 'node:crypto';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import { getTrustedOrigins } from '{{PROJECT_SCOPE}}/config';
+import { ForbiddenError, UnauthorizedError } from './errors.js';
+
+export const SESSION_COOKIE_NAME = 'ws_session';
+export const CSRF_HEADER_NAME = 'x-csrf-token';
+
+export interface CookieOptions {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'lax' | 'none';
+  path: string;
+  domain?: string;
+  maxAge?: number;
+}
+
+export function getSessionCookieOptions(env: AppEnv, expiresAt?: Date): CookieOptions {
+  const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
+  const maxAge = expiresAt ? Math.max(0, expiresAt.getTime() - Date.now()) : undefined;
+
+  return {
+    httpOnly: true,
+    secure: isCrossOrigin ? true : env.NODE_ENV === 'production',
+    sameSite: isCrossOrigin ? 'none' : 'lax',
+    path: '/',
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+    ...(maxAge !== undefined ? { maxAge } : {}),
+  };
+}
+
+export function validateMutationOriginAndFetchMetadata(
+  env: AppEnv,
+  headers: {
+    method: string;
+    secFetchSite?: string;
+    origin?: string;
+    referer?: string;
+  }
+): void {
+  const method = headers.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return;
+  }
+
+  const trustedOrigins = getTrustedOrigins(env);
+
+  // 1. Conjunctive Fetch Metadata check when header is supplied by browser
+  if (headers.secFetchSite) {
+    if (env.AUTH_DEPLOYMENT_MODE === 'same-origin') {
+      if (headers.secFetchSite !== 'same-origin') {
+        throw new ForbiddenError(
+          'Cross-site or non-same-origin mutation blocked by Fetch Metadata'
+        );
+      }
+    } else if (headers.secFetchSite === 'cross-site' && !headers.origin) {
+      throw new ForbiddenError('Cross-site mutation requires explicit trusted Origin header');
+    }
+  }
+
+  // 2. Conjunctive exact Origin (or Referer fallback) validation
+  let candidateOrigin: string | null = null;
+  if (headers.origin) {
+    try {
+      candidateOrigin = new URL(headers.origin).origin;
+    } catch {
+      throw new ForbiddenError('Malformed Origin header');
+    }
+  } else if (headers.referer) {
+    try {
+      candidateOrigin = new URL(headers.referer).origin;
+    } catch {
+      throw new ForbiddenError('Malformed Referer header');
+    }
+  }
+
+  // In test mode with Supertest (no browser headers), allow only when explicitly NODE_ENV === 'test' and no Origin/Sec-Fetch-Site was sent
+  if (!candidateOrigin) {
+    if (env.NODE_ENV === 'test' && !headers.secFetchSite) {
+      return;
+    }
+    throw new ForbiddenError('Missing Origin header for state-changing request');
+  }
+
+  if (!trustedOrigins.includes(candidateOrigin)) {
+    throw new ForbiddenError(`Untrusted request origin: ${candidateOrigin}`);
+  }
+}
+
+export function verifyCsrfTokenConstantTime(expected: string, actual: string | undefined): void {
+  if (!actual) {
+    throw new ForbiddenError('Missing X-CSRF-Token header');
+  }
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new ForbiddenError('Invalid CSRF token');
+  }
+}
+
+export function getClearSessionCookieOptions(env: AppEnv): Omit<CookieOptions, 'maxAge'> {
+  const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
+
+  return {
+    httpOnly: true,
+    secure: isCrossOrigin ? true : env.NODE_ENV === 'production',
+    sameSite: isCrossOrigin ? 'none' : 'lax',
+    path: '/',
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+  };
+}
+
+export async function performVerifiedLogout(
+  env: AppEnv,
+  rawToken: string | undefined,
+  csrfHeader: string | undefined,
+  auth: {
+    validateSession(token: string): Promise<{ csrfToken: string }>;
+    logout(token?: string): Promise<void>;
+  }
+): Promise<void> {
+  if (!rawToken) {
+    return;
+  }
+
+  let session: { csrfToken: string };
+  try {
+    session = await auth.validateSession(rawToken);
+  } catch (err) {
+    if (err instanceof UnauthorizedError) {
+      await auth.logout(rawToken);
+      return;
+    }
+    throw err;
+  }
+
+  if (env.AUTH_DEPLOYMENT_MODE === 'cross-origin' || csrfHeader !== undefined) {
+    verifyCsrfTokenConstantTime(session.csrfToken, csrfHeader);
+  }
+
+  await auth.logout(rawToken);
+}

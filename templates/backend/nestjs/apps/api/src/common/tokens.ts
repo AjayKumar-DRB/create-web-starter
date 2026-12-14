@@ -1,0 +1,7 @@
+export const TOKENS = {
+  APP_ENV: Symbol('APP_ENV'),
+  CONTAINER: Symbol('RUNTIME_CONTAINER'),
+  AUTH_SERVICE: Symbol('AUTH_SERVICE'),
+  THEME_SERVICE: Symbol('THEME_SERVICE'),
+  NOTES_SERVICE: Symbol('NOTES_SERVICE'),
+} as const;

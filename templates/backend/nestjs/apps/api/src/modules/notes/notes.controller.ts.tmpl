@@ -1,0 +1,36 @@
+import { Body, Controller, Get, Inject, Post, UseGuards } from '@nestjs/common';
+import type { NotesService } from '{{PROJECT_SCOPE}}/core';
+import { CreateNoteSchema } from '{{PROJECT_SCOPE}}/validation';
+import type { CreateNoteInput, UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { TOKENS } from '../../common/tokens.js';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe.js';
+import { CurrentAuth, SessionAuthGuard } from '../../security/guards.js';
+
+@Controller('api/v1/notes')
+@UseGuards(SessionAuthGuard)
+export class NotesController {
+  constructor(@Inject(TOKENS.NOTES_SERVICE) private readonly notesService: NotesService) {}
+
+  @Get()
+  async list(@CurrentAuth() auth: { user: UserDto }) {
+    const items = await this.notesService.list(auth.user.id);
+    return {
+      success: true,
+      message: 'Notes retrieved',
+      data: items,
+    };
+  }
+
+  @Post()
+  async create(
+    @CurrentAuth() auth: { user: UserDto },
+    @Body(new ZodValidationPipe(CreateNoteSchema)) body: CreateNoteInput
+  ) {
+    const note = await this.notesService.create(auth.user.id, body);
+    return {
+      success: true,
+      message: 'Note created',
+      data: note,
+    };
+  }
+}

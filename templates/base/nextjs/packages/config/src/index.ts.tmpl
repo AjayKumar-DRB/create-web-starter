@@ -1,0 +1,114 @@
+import { z } from 'zod';
+
+export type TrustProxyValue = boolean | number;
+
+/**
+ * Validates TRUST_PROXY without coercing strings like "false" or "0" into truthy booleans.
+ * Accepts false, positive integer hop counts (1, 2, ...), or explicit true.
+ */
+export function parseTrustProxy(raw: unknown): TrustProxyValue {
+  if (raw === undefined || raw === null || raw === '') {
+    return false;
+  }
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  if (typeof raw === 'number') {
+    if (Number.isInteger(raw) && raw > 0) {
+      return raw;
+    }
+    if (raw === 0) {
+      return false;
+    }
+    throw new Error('TRUST_PROXY must be false, true, or a positive integer');
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === '' || normalized === 'false' || normalized === '0') {
+      return false;
+    }
+    if (normalized === 'true') {
+      return true;
+    }
+    if (/^[1-9]\d*$/.test(normalized)) {
+      return Number.parseInt(normalized, 10);
+    }
+    throw new Error('TRUST_PROXY must be false, true, or a positive integer');
+  }
+  throw new Error('TRUST_PROXY must be false, true, or a positive integer');
+}
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  WEB_PORT: z.coerce.number().int().positive().default(3000),
+  API_PORT: z.coerce.number().int().positive().default(4000),
+  API_INTERNAL_URL: z.string().url().optional(),
+  DATABASE_PRIMARY: z.enum(['postgres', 'mongodb']).default('{{PRIMARY_DB}}'),
+  AUTH_DEPLOYMENT_MODE: z.enum(['same-origin', 'cross-origin']).default('same-origin'),
+  APP_ORIGIN: z.string().url().default('http://localhost:3000'),
+  CORS_ORIGIN: z.string().default('http://localhost:3000'),
+  COOKIE_DOMAIN: z.string().optional(),
+  TRUST_PROXY: z
+    .unknown()
+    .optional()
+    .transform((val, ctx) => {
+      try {
+        return parseTrustProxy(val);
+      } catch (err) {
+        ctx.addIssue({
+          code: 'custom',
+          message: err instanceof Error ? err.message : 'Invalid TRUST_PROXY value',
+        });
+        return z.NEVER;
+      }
+    }),
+  SESSION_SECRET: z
+    .string()
+    .min(16, 'SESSION_SECRET must be at least 16 characters')
+    .default('dev-only-session-secret-change-me'),
+  POSTGRES_URL: z.string().optional(),
+  MONGODB_URI: z.string().optional(),
+  REDIS_URL: z.string().optional(),
+});
+
+export type AppEnv = z.infer<typeof EnvSchema>;
+
+let cachedEnv: AppEnv | null = null;
+
+export function resetEnvCache(): void {
+  cachedEnv = null;
+}
+
+export function loadEnv(source: Record<string, string | undefined> = process.env): AppEnv {
+  if (cachedEnv && source === process.env) {
+    return cachedEnv;
+  }
+  const parsed = EnvSchema.parse(source);
+  if (source === process.env) {
+    cachedEnv = parsed;
+  }
+  return parsed;
+}
+
+export function getApiInternalUrl(
+  source: Record<string, string | undefined> = process.env
+): string {
+  const explicit = source.API_INTERNAL_URL?.trim();
+  if (explicit) {
+    return explicit.replace(/\/+$/, '');
+  }
+  const apiPort = source.API_PORT?.trim() || '4000';
+  return `http://127.0.0.1:${apiPort}`;
+}
+
+export function getTrustedOrigins(env: AppEnv): string[] {
+  const origins = new Set<string>();
+  origins.add(new URL(env.APP_ORIGIN).origin);
+  for (const part of env.CORS_ORIGIN.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed) {
+      origins.add(new URL(trimmed).origin);
+    }
+  }
+  return Array.from(origins);
+}

@@ -1,0 +1,25 @@
+{
+  "id": "base/workspace",
+  "description": "Root pnpm workspace, Vite+ toolchain config, and base environment variables",
+  "catalogAdditions": {
+    "vite-plus": "^1.10.0",
+    "typescript": "^5.9.3",
+    "tsx": "^4.23.16",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7",
+    "@types/node": "^24.10.0"
+  },
+  "envVars": [
+    { "key": "NODE_ENV", "value": "development" },
+    { "key": "WEB_PORT", "value": "3000" },
+    { "key": "API_PORT", "value": "4000" },
+    { "key": "API_INTERNAL_URL", "value": "http://127.0.0.1:4000", "comment": "Server-only API base URL used by Next.js SSR and /api/v1 rewrites (e.g., http://api:4000 in Docker)" },
+    { "key": "TRUST_PROXY", "value": "false", "comment": "false, positive integer hop count (e.g., 1), or true (only if all reverse-proxy hops are trusted)" },
+    { "key": "DATABASE_PRIMARY", "value": "{{PRIMARY_DB}}", "comment": "Primary database owning auth and theme tokens" },
+    { "key": "AUTH_DEPLOYMENT_MODE", "value": "same-origin", "comment": "same-origin (via Next.js /api/* proxy) or cross-origin" },
+    { "key": "APP_ORIGIN", "value": "http://localhost:3000" },
+    { "key": "CORS_ORIGIN", "value": "http://localhost:3000" },
+    { "key": "SESSION_SECRET", "value": "{{SESSION_SECRET_DEV}}", "comment": "Replace with a 32+ byte secret in production" },
+    { "key": "NEXT_PUBLIC_API_BASE", "value": "/api", "comment": "Use /api for same-origin proxy or https://api.example.com/api for cross-origin" }
+  ]
+}

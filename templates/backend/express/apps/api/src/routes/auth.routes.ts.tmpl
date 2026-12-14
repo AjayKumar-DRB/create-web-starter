@@ -1,0 +1,93 @@
+import { Router } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  type AuthService,
+  CSRF_HEADER_NAME,
+  SESSION_COOKIE_NAME,
+  getClearSessionCookieOptions,
+  getSessionCookieOptions,
+  performVerifiedLogout,
+} from '{{PROJECT_SCOPE}}/core';
+import {
+  type LoginInput,
+  LoginSchema,
+  type RegisterInput,
+  RegisterSchema,
+} from '{{PROJECT_SCOPE}}/validation';
+import {
+  type AuthenticatedRequest,
+  createRequireAuth,
+  validateBody,
+} from '../security/middleware.js';
+
+export function createAuthRouter(authService: AuthService, env: AppEnv): Router {
+  const router = Router();
+  const requireAuth = createRequireAuth(authService, env);
+
+  router.post('/register', validateBody(RegisterSchema), async (req, res) => {
+    const body = req.body as RegisterInput;
+    const result = await authService.register(body, {
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+
+    res.cookie(
+      SESSION_COOKIE_NAME,
+      result.rawToken,
+      getSessionCookieOptions(env, result.expiresAt)
+    );
+    res.status(201).json({
+      success: true,
+      message: 'Account created',
+      data: { user: result.user, csrfToken: result.csrfToken },
+    });
+  });
+
+  router.post('/login', validateBody(LoginSchema), async (req, res) => {
+    const body = req.body as LoginInput;
+    const result = await authService.login(body, {
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+
+    res.cookie(
+      SESSION_COOKIE_NAME,
+      result.rawToken,
+      getSessionCookieOptions(env, result.expiresAt)
+    );
+    res.status(200).json({
+      success: true,
+      message: 'Signed in',
+      data: { user: result.user, csrfToken: result.csrfToken },
+    });
+  });
+
+  router.post('/logout', async (req, res) => {
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    await performVerifiedLogout(
+      env,
+      cookies?.[SESSION_COOKIE_NAME],
+      req.get(CSRF_HEADER_NAME),
+      authService
+    );
+    res.clearCookie(SESSION_COOKIE_NAME, getClearSessionCookieOptions(env));
+    res.status(200).json({
+      success: true,
+      message: 'Signed out',
+      data: null,
+    });
+  });
+
+  router.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.status(200).json({
+      success: true,
+      message: 'Authenticated session',
+      data: {
+        user: req.auth!.user,
+        csrfToken: req.auth!.csrfToken,
+      },
+    });
+  });
+
+  return router;
+}

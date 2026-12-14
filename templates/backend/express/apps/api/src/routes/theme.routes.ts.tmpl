@@ -1,0 +1,50 @@
+import { Router } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import type { AuthService, ThemeService } from '{{PROJECT_SCOPE}}/core';
+import { type UpdateThemeInput, UpdateThemeSchema } from '{{PROJECT_SCOPE}}/validation';
+import { createRequireAuth, requireRole, validateBody } from '../security/middleware.js';
+
+export function createThemeRouter(
+  themeService: ThemeService,
+  authService: AuthService,
+  env: AppEnv
+): Router {
+  const router = Router();
+  const requireAuth = createRequireAuth(authService, env);
+
+  router.get('/', async (_req, res) => {
+    const theme = await themeService.getActiveTheme();
+    res.status(200).json({
+      success: true,
+      message: 'Active theme loaded',
+      data: theme,
+    });
+  });
+
+  router.patch(
+    '/',
+    requireAuth,
+    requireRole('ADMIN'),
+    validateBody(UpdateThemeSchema),
+    async (req, res) => {
+      const patch = req.body as UpdateThemeInput;
+      const updated = await themeService.updateTheme(patch);
+      res.status(200).json({
+        success: true,
+        message: 'Theme updated',
+        data: updated,
+      });
+    }
+  );
+
+  router.post('/reset', requireAuth, requireRole('ADMIN'), async (_req, res) => {
+    const reset = await themeService.resetTheme();
+    res.status(200).json({
+      success: true,
+      message: 'Theme reset to defaults',
+      data: reset,
+    });
+  });
+
+  return router;
+}

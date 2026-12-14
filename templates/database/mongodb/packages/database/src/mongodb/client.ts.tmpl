@@ -1,0 +1,55 @@
+import mongoose from 'mongoose';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+
+export class DatabaseUnavailableError extends Error {
+  public readonly statusCode = 503;
+  public readonly code = 'SERVICE_UNAVAILABLE';
+
+  constructor(message = 'MongoDB is temporarily unavailable') {
+    super(message);
+    this.name = 'DatabaseUnavailableError';
+  }
+}
+
+export async function connectMongo(): Promise<void> {
+  if (mongoose.connection.readyState === 1) return;
+  const env = loadEnv();
+  if (!env.MONGODB_URI) {
+    throw new Error('MONGODB_URI environment variable is required when MongoDB is enabled.');
+  }
+  await mongoose.connect(env.MONGODB_URI, {
+    serverSelectionTimeoutMS: 2000,
+    connectTimeoutMS: 2000,
+  });
+}
+
+export async function ensureMongoConnected(): Promise<void> {
+  if (mongoose.connection.readyState === 1) return;
+  try {
+    await connectMongo();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new DatabaseUnavailableError(`MongoDB temporarily unavailable: ${msg}`);
+  }
+}
+
+export async function disconnectMongo(): Promise<void> {
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+  }
+}
+
+export async function checkMongoHealth(): Promise<'up' | 'down'> {
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      await connectMongo();
+    }
+    if (!mongoose.connection.db) {
+      return 'down';
+    }
+    await mongoose.connection.db.admin().ping();
+    return 'up';
+  } catch {
+    return 'down';
+  }
+}

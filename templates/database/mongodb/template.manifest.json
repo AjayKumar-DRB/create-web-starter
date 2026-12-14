@@ -1,0 +1,28 @@
+{
+  "id": "database/mongodb",
+  "description": "MongoDB integration via Mongoose 9",
+  "catalogAdditions": {
+    "mongoose": "^9.13.4"
+  },
+  "packageMerges": {
+    "packages/database/package.json": {
+      "dependencies": {
+        "mongoose": "catalog:"
+      }
+    }
+  },
+  "envVars": [
+    {
+      "key": "MONGODB_URI",
+      "value": "mongodb://localhost:27017/{{PROJECT_NAME}}",
+      "comment": "MongoDB connection URI"
+    }
+  ],
+  "dockerServices": [
+    {
+      "serviceName": "mongodb",
+      "volumeName": "mongo_data",
+      "yaml": "  mongodb:\n    image: mongo:8\n    restart: unless-stopped\n    ports:\n      - '27017:27017'\n    volumes:\n      - mongo_data:/data/db\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+    }
+  ]
+}

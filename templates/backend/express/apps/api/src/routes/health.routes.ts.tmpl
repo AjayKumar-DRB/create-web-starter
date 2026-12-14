@@ -1,0 +1,46 @@
+import { Router } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import { type AuthService, SESSION_COOKIE_NAME } from '{{PROJECT_SCOPE}}/core';
+import { checkAllServicesHealth } from '{{PROJECT_SCOPE}}/database';
+
+export function createHealthRouter(authService: AuthService, env: AppEnv): Router {
+  const router = Router();
+
+  router.get('/', async (req, res) => {
+    const checks = await checkAllServicesHealth();
+    const primaryDown = checks[env.DATABASE_PRIMARY] === 'down';
+    const allUp = Object.values(checks).every((s) => s === 'up');
+    const status = primaryDown ? 'unavailable' : allUp ? 'ok' : 'degraded';
+
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const rawToken = cookies?.[SESSION_COOKIE_NAME];
+    let includeDetails = false;
+    if (rawToken) {
+      try {
+        await authService.validateSession(rawToken);
+        includeDetails = true;
+      } catch {
+        includeDetails = false;
+      }
+    }
+
+    const message =
+      status === 'ok'
+        ? 'All services healthy'
+        : status === 'unavailable'
+          ? 'Primary database unavailable'
+          : 'One or more services degraded';
+
+    res.status(status === 'ok' ? 200 : 503).json({
+      success: status === 'ok',
+      message,
+      data: {
+        status,
+        timestamp: new Date().toISOString(),
+        ...(includeDetails ? { checks } : {}),
+      },
+    });
+  });
+
+  return router;
+}

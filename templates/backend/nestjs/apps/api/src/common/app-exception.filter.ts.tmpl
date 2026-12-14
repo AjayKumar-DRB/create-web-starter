@@ -1,0 +1,41 @@
+import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
+import type { Response } from 'express';
+import { toAppError } from '{{PROJECT_SCOPE}}/core';
+
+@Catch()
+export class AppExceptionFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const res = ctx.getResponse<Response>();
+
+    const appErr = toAppError(exception);
+    if (appErr) {
+      res.status(appErr.statusCode).json({
+        success: false,
+        message: appErr.message,
+        error: {
+          code: appErr.code,
+          ...(appErr.details !== undefined ? { details: appErr.details } : {}),
+        },
+      });
+      return;
+    }
+
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      res.status(status).json({
+        success: false,
+        message: exception.message,
+        error: { code: `HTTP_${status}` },
+      });
+      return;
+    }
+
+    console.error('[NestJS API Error]', exception);
+    res.status(500).json({
+      success: false,
+      message: 'Internal server error',
+      error: { code: 'INTERNAL_ERROR' },
+    });
+  }
+}

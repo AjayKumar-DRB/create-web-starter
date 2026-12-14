@@ -1,0 +1,142 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useState, type FormEvent } from 'react';
+import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { useAuth } from '@/providers/auth-provider';
+import { ApiClientError, apiRequest } from '@/services/api-client';
+
+export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+  const router = useRouter();
+  const { setSession } = useAuth();
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const endpoint = mode === 'login' ? '/auth/login' : '/auth/register';
+      const payload = mode === 'login' ? { email, password } : { name, email, password };
+      const data = await apiRequest<{ user: UserDto; csrfToken: string }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setSession(data.user, data.csrfToken);
+      router.push('/dashboard');
+      router.refresh();
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setError(err.message);
+      } else {
+        setError('Unable to reach the API server.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-6">
+      <Card className="w-full max-w-md space-y-6">
+        <div className="space-y-2">
+          <Badge>Basis Auth</Badge>
+          <h1 className="text-2xl font-medium tracking-tight">
+            {mode === 'login' ? 'Sign in to your account' : 'Create your account'}
+          </h1>
+          <p className="text-sm opacity-70">
+            {mode === 'login'
+              ? 'Enter your credentials to access your workspace.'
+              : 'New accounts are created with standard USER permissions.'}
+          </p>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          {mode === 'register' && (
+            <div className="space-y-1.5">
+              <label htmlFor="name" className="block font-mono text-xs uppercase opacity-75">
+                Name
+              </label>
+              <Input
+                id="name"
+                type="text"
+                required
+                minLength={2}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ada Lovelace"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="email" className="block font-mono text-xs uppercase opacity-75">
+              Email
+            </label>
+            <Input
+              id="email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="password" className="block font-mono text-xs uppercase opacity-75">
+              Password
+            </label>
+            <Input
+              id="password"
+              type="password"
+              required
+              minLength={mode === 'register' ? 8 : 1}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+            />
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-md border border-error/40 bg-error/10 px-3 py-2 text-sm text-error"
+            >
+              {error}
+            </div>
+          )}
+
+          <Button type="submit" disabled={submitting} className="w-full">
+            {submitting ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account'}
+          </Button>
+        </form>
+
+        <div className="border-t border-border pt-4 text-center text-sm opacity-80">
+          {mode === 'login' ? (
+            <>
+              No account yet?{' '}
+              <Link href="/register" className="text-primary font-medium hover:underline">
+                Register
+              </Link>
+            </>
+          ) : (
+            <>
+              Already have an account?{' '}
+              <Link href="/login" className="text-primary font-medium hover:underline">
+                Sign in
+              </Link>
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}

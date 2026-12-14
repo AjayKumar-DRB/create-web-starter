@@ -1,0 +1,14 @@
+import cookieParser from 'cookie-parser';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { type AppEnv, getTrustedOrigins } from '{{PROJECT_SCOPE}}/config';
+
+export function configureNestApp(app: NestExpressApplication, env: AppEnv): void {
+  app.set('trust proxy', env.TRUST_PROXY);
+  app.use(cookieParser());
+  app.enableCors({
+    origin: getTrustedOrigins(env),
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  });
+}

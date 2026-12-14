@@ -1,0 +1,35 @@
+{
+  "name": "{{PROJECT_SCOPE}}/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit",
+    "test": "vp test --run",
+    "seed:admin": "tsx src/scripts/seed-admin.ts",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "{{PROJECT_SCOPE}}/config": "workspace:*",
+    "{{PROJECT_SCOPE}}/core": "workspace:*",
+    "{{PROJECT_SCOPE}}/database": "workspace:*",
+    "{{PROJECT_SCOPE}}/validation": "workspace:*",
+    "cookie-parser": "catalog:",
+    "express": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "catalog:",
+    "@types/express": "catalog:",
+    "@types/node": "catalog:",
+    "@types/supertest": "catalog:",
+    "supertest": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  }
+}

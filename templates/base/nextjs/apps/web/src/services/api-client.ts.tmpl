@@ -1,0 +1,92 @@
+import type { ApiResponse } from '{{PROJECT_SCOPE}}/validation';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '/api';
+
+let currentCsrfToken: string | null = null;
+
+export function setClientCsrfToken(token: string | null): void {
+  currentCsrfToken = token;
+}
+
+export interface HealthPayload {
+  status: 'ok' | 'degraded' | 'unavailable';
+  timestamp: string;
+  checks?: Record<string, 'up' | 'down'>;
+}
+
+export class ApiClientError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly details?: unknown
+  ) {
+    super(message);
+  }
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const headers = new Headers(options.headers);
+
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && currentCsrfToken) {
+    headers.set('X-CSRF-Token', currentCsrfToken);
+  }
+
+  const res = await fetch(`${API_BASE}/v1${path}`, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  const rawJson: unknown = await res.json();
+  if (!isObjectRecord(rawJson) || typeof rawJson.success !== 'boolean') {
+    throw new ApiClientError(res.status, `HTTP_${res.status}`, 'Invalid API response format');
+  }
+  const payload = rawJson as unknown as ApiResponse<T>;
+  if (!res.ok || !payload.success) {
+    const err = payload.success
+      ? { code: `HTTP_${res.status}`, details: undefined }
+      : payload.error;
+    throw new ApiClientError(res.status, err.code, payload.message, err.details);
+  }
+
+  return payload.data;
+}
+
+/**
+ * Parses health payloads cleanly even when the backend returns HTTP 503 (degraded / unavailable).
+ */
+export async function fetchHealthStatus(): Promise<HealthPayload | null> {
+  try {
+    const res = await fetch(`${API_BASE}/v1/health`, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const rawJson: unknown = await res.json();
+    if (!isObjectRecord(rawJson) || !isObjectRecord(rawJson.data)) {
+      return null;
+    }
+    const data = rawJson.data;
+    const status = data.status;
+    if (status !== 'ok' && status !== 'degraded' && status !== 'unavailable') {
+      return null;
+    }
+    return {
+      status,
+      timestamp: typeof data.timestamp === 'string' ? data.timestamp : new Date().toISOString(),
+      checks: isObjectRecord(data.checks)
+        ? (data.checks as Record<string, 'up' | 'down'>)
+        : undefined,
+    };
+  } catch {
+    return null;
+  }
+}

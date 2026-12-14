@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import { ForbiddenError } from './errors.js';
+import { validateMutationOriginAndFetchMetadata } from './security.js';
+
+describe('core security policy', () => {
+  it('blocks cross-site Sec-Fetch-Site in same-origin mode', () => {
+    const env = loadEnv({
+      NODE_ENV: 'production',
+      AUTH_DEPLOYMENT_MODE: 'same-origin',
+      APP_ORIGIN: 'https://app.example.com',
+      CORS_ORIGIN: 'https://app.example.com',
+      SESSION_SECRET: '0123456789abcdef0123456789abcdef',
+    });
+
+    expect(() =>
+      validateMutationOriginAndFetchMetadata(env, {
+        method: 'POST',
+        secFetchSite: 'cross-site',
+        origin: 'https://app.example.com',
+      })
+    ).toThrow(ForbiddenError);
+
+    expect(() =>
+      validateMutationOriginAndFetchMetadata(env, {
+        method: 'POST',
+        secFetchSite: 'same-origin',
+        origin: 'https://app.example.com',
+      })
+    ).not.toThrow();
+  });
+});
