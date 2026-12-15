@@ -110,10 +110,29 @@ function runPnpmInstall(cwd: string): Promise<void> {
   });
 }
 
+function readCliVersion(): string {
+  try {
+    const pkgUrl = new URL('../package.json', import.meta.url);
+    const raw = fs.readFileSync(pkgUrl, 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'version' in parsed &&
+      typeof parsed.version === 'string'
+    ) {
+      return parsed.version;
+    }
+  } catch {
+    // Fallback if package.json is unavailable
+  }
+  return '0.1.0';
+}
+
 const main = defineCommand({
   meta: {
     name: 'create-web-starter',
-    version: '0.1.0',
+    version: readCliVersion(),
     description:
       'Scaffold a modular full-stack Next.js + Express/NestJS + Postgres/MongoDB + Tailwind CSS v4 project.',
   },

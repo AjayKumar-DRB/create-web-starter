@@ -2,14 +2,57 @@
   "name": "create-web-starter",
   "version": "0.1.0",
   "description": "Modular full-stack web application generator (Next.js, Express/NestJS, PostgreSQL/MongoDB, Redis, Tailwind CSS v4).",
+  "keywords": [
+    "boilerplate",
+    "create-web-starter",
+    "express",
+    "mongodb",
+    "nestjs",
+    "nextjs",
+    "prisma",
+    "redis",
+    "tailwindcss"
+  ],
+  "homepage": "https://github.com/AjayKumar-DRB/create-web-starter#readme",
+  "bugs": {
+    "url": "https://github.com/AjayKumar-DRB/create-web-starter/issues"
+  },
+  "author": "Ajay Kumar",
   "license": "MIT",
+  "author": "Ajay Kumar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AjayKumar-DRB/create-web-starter.git",
+    "directory": "packages/cli"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AjayKumar-DRB/create-web-starter.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/AjayKumar-DRB/create-web-starter#readme",
+  "bugs": {
+    "url": "https://github.com/AjayKumar-DRB/create-web-starter/issues"
+  },
+  "keywords": [
+    "create-web-starter",
+    "boilerplate",
+    "nextjs",
+    "express",
+    "nestjs",
+    "prisma",
+    "mongodb",
+    "redis",
+    "tailwindcss"
+  ],
   "bin": {
     "create-web-starter": "./dist/index.js"
   },
   "files": [
     "dist",
     "templates",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "scripts": {
