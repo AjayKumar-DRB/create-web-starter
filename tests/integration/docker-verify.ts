@@ -258,8 +258,19 @@ async function main() {
       ),
       '--help valid'
     );
+    const parsedInstalledPkg: unknown = JSON.parse(installedPkgText);
+    const installedVersion =
+      typeof parsedInstalledPkg === 'object' &&
+      parsedInstalledPkg !== null &&
+      'version' in parsedInstalledPkg &&
+      typeof parsedInstalledPkg.version === 'string'
+        ? parsedInstalledPkg.version
+        : '';
+    assert(installedVersion.length > 0, 'Installed package.json contains valid version');
     assert(
-      execSyncChecked('npx', ['create-web-starter', '--version'], npmRunnerDir).includes('0.1.0'),
+      execSyncChecked('npx', ['create-web-starter', '--version'], npmRunnerDir).includes(
+        installedVersion
+      ),
       '--version valid'
     );
 

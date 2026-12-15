@@ -1,6 +1,6 @@
 {
   "name": "create-web-starter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Modular full-stack web application generator (Next.js, Express/NestJS, PostgreSQL/MongoDB, Redis, Tailwind CSS v4).",
   "keywords": [
     "boilerplate",
@@ -38,9 +38,12 @@
     "build": "vp pack",
     "prepack": "node scripts/prepare-pack.mjs pre",
     "postpack": "node scripts/prepare-pack.mjs post",
+    "prepublishOnly": "node scripts/prepare-pack.mjs guard",
+    "stage:npm": "node scripts/prepare-pack.mjs stage",
+    "publish:npm": "node scripts/prepare-pack.mjs stage && npm publish .npm-publish --access public",
     "typecheck": "tsc --noEmit",
     "test": "vp test --run",
-    "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('templates',{recursive:true,force:true})\""
+    "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('templates',{recursive:true,force:true});fs.rmSync('.npm-publish',{recursive:true,force:true})\""
   },
   "dependencies": {
     "@clack/prompts": "catalog:",

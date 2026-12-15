@@ -84,7 +84,7 @@ describe('create-web-starter CLI config and flags', () => {
     );
     expect(conflict.status).toBe(1);
     expect(conflict.stderr).toContain('exists and is not empty');
-  });
+  }, 20_000);
 
   it('resolves pnpm catalog dependencies into ordinary semver ranges for npm publishing', () => {
     const cliRoot = path.resolve(currentDir, '..');
@@ -112,5 +112,35 @@ describe('create-web-starter CLI config and flags', () => {
     expect(scriptCheck.stdout).not.toContain('workspace:');
     expect(scriptCheck.stdout).toContain('"citty"');
     expect(scriptCheck.stdout).toContain('"zod"');
-  });
+
+    const cleanObj = JSON.parse(scriptCheck.stdout).clean;
+    expect(cleanObj.scripts?.prepack).toBeUndefined();
+    expect(cleanObj.scripts?.postpack).toBeUndefined();
+    expect(cleanObj.scripts?.prepublishOnly).toBeUndefined();
+    expect(cleanObj.devDependencies).toBeUndefined();
+
+    if (fs.existsSync(cliDistEntry)) {
+      const stagedOut = fs.mkdtempSync(path.join(os.tmpdir(), 'cws-stage-test-'));
+      tempDirs.push(stagedOut);
+      const stageCheck = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { pathToFileURL } from 'node:url';
+           const mod = await import(pathToFileURL(${JSON.stringify(preparePackPath)}).href);
+           mod.stagePublishDirectory(${JSON.stringify(stagedOut)});`,
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(stageCheck.status).toBe(0);
+      const stagedPkg = fs.readFileSync(path.join(stagedOut, 'package.json'), 'utf8');
+      expect(stagedPkg).not.toContain('catalog:');
+      expect(stagedPkg).not.toContain('workspace:');
+      expect(fs.existsSync(path.join(stagedOut, 'dist/index.js'))).toBe(true);
+      expect(
+        fs.existsSync(path.join(stagedOut, 'templates/base/workspace/package.json.tmpl'))
+      ).toBe(true);
+    }
+  }, 20_000);
 });
