@@ -17,7 +17,6 @@
   "bugs": {
     "url": "https://github.com/AjayKumar-DRB/create-web-starter/issues"
   },
-  "author": "Ajay Kumar",
   "license": "MIT",
   "author": "Ajay Kumar",
   "repository": {
@@ -25,26 +24,6 @@
     "url": "git+https://github.com/AjayKumar-DRB/create-web-starter.git",
     "directory": "packages/cli"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/AjayKumar-DRB/create-web-starter.git",
-    "directory": "packages/cli"
-  },
-  "homepage": "https://github.com/AjayKumar-DRB/create-web-starter#readme",
-  "bugs": {
-    "url": "https://github.com/AjayKumar-DRB/create-web-starter/issues"
-  },
-  "keywords": [
-    "create-web-starter",
-    "boilerplate",
-    "nextjs",
-    "express",
-    "nestjs",
-    "prisma",
-    "mongodb",
-    "redis",
-    "tailwindcss"
-  ],
   "bin": {
     "create-web-starter": "./dist/index.js"
   },
