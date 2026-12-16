@@ -13,16 +13,21 @@
   },
   "envVars": [
     {
+      "key": "REDIS_PORT",
+      "value": "{{REDIS_PORT}}",
+      "comment": "Host port mapped to Redis container (internal container port stays 6379)"
+    },
+    {
       "key": "REDIS_URL",
-      "value": "redis://localhost:6379",
-      "comment": "Redis connection string"
+      "value": "redis://localhost:{{REDIS_PORT}}",
+      "comment": "Redis host connection URL (inside Docker network use redis:6379)"
     }
   ],
   "dockerServices": [
     {
       "serviceName": "redis",
       "volumeName": "redis_data",
-      "yaml": "  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    ports:\n      - '6379:6379'\n    volumes:\n      - redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    ports:\n      - '${REDIS_PORT:-{{REDIS_PORT}}}:6379'\n    volumes:\n      - redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

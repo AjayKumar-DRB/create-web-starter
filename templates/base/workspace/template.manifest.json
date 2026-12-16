@@ -19,7 +19,7 @@
     { "key": "AUTH_DEPLOYMENT_MODE", "value": "same-origin", "comment": "same-origin (via Next.js /api/* proxy) or cross-origin" },
     { "key": "APP_ORIGIN", "value": "http://localhost:3000" },
     { "key": "CORS_ORIGIN", "value": "http://localhost:3000" },
-    { "key": "SESSION_SECRET", "value": "{{SESSION_SECRET_DEV}}", "comment": "Replace with a 32+ byte secret in production" },
+    { "key": "SESSION_SECRET", "value": "{{SESSION_SECRET_DEV}}", "comment": "Development placeholder; replace with a 32+ byte random secret in production (placeholder rejected when NODE_ENV=production)" },
     { "key": "NEXT_PUBLIC_API_BASE", "value": "/api", "comment": "Use /api for same-origin proxy or https://api.example.com/api for cross-origin" }
   ]
 }

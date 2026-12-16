@@ -1,0 +1,217 @@
+import { PassThrough } from 'node:stream';
+import { describe, expect, it } from 'vitest';
+import {
+  InMemoryRateLimiter,
+  NoopCacheStore,
+  type RuntimeContainer,
+  type StoredUser,
+  formatSeedAdminError,
+} from '{{PROJECT_SCOPE}}/core';
+import type { UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';
+import { runSeedAdmin } from '../src/scripts/seed-admin.js';
+
+function createSeedTestContainer(): { container: RuntimeContainer; users: StoredUser[] } {
+  const users: StoredUser[] = [];
+  let seq = 1;
+
+  const container: RuntimeContainer = {
+    userRepo: {
+      async findByEmail(email) {
+        return users.find((u) => u.email === email.toLowerCase()) ?? null;
+      },
+      async findById(id) {
+        const found = users.find((u) => u.id === id);
+        if (!found) return null;
+        return {
+          id: found.id,
+          email: found.email,
+          name: found.name,
+          role: found.role,
+          createdAt: found.createdAt,
+        };
+      },
+      async create(input: { email: string; name: string; passwordHash: string; role: UserRole }) {
+        const stored: StoredUser = {
+          id: `u_${seq++}`,
+          email: input.email.toLowerCase(),
+          name: input.name,
+          passwordHash: input.passwordHash,
+          role: input.role,
+          createdAt: new Date().toISOString(),
+        };
+        users.push(stored);
+        const dto: UserDto = {
+          id: stored.id,
+          email: stored.email,
+          name: stored.name,
+          role: stored.role,
+          createdAt: stored.createdAt,
+        };
+        return dto;
+      },
+    },
+    sessionRepo: {
+      async create(input) {
+        return { ...input, id: 's_1', revokedAt: null };
+      },
+      async findValidByTokenHash() {
+        return null;
+      },
+      async revokeByTokenHash() {},
+    },
+    themeRepo: {
+      async getActive() {
+        return null;
+      },
+      async upsert(cfg) {
+        return cfg;
+      },
+    },
+    noteRepo: null,
+    cache: new NoopCacheStore(),
+    rateLimiter: new InMemoryRateLimiter(),
+  };
+
+  return { container, users };
+}
+
+describe('admin seed CLI', () => {
+  it('seeds admin non-interactively via environment variables without logging passwords', async () => {
+    const { container, users } = createSeedTestContainer();
+    const logs: string[] = [];
+    const errors: string[] = [];
+
+    const secret = 'AdminPass123!SuperSecret';
+    const res = await runSeedAdmin({
+      argv: [],
+      env: {
+        ADMIN_EMAIL: 'Admin@Example.com',
+        ADMIN_NAME: 'Root Admin',
+        ADMIN_PASSWORD: secret,
+      },
+      isTTY: false,
+      connect: async () => {},
+      disconnect: async () => {},
+      containerFactory: () => container,
+      log: (line) => logs.push(line),
+      errorLog: (line) => errors.push(line),
+    });
+
+    expect(res).toEqual({ ok: true, email: 'admin@example.com' });
+    expect(users).toHaveLength(1);
+    expect(users[0]?.role).toBe('ADMIN');
+    expect(users[0]?.passwordHash).not.toBe(secret);
+    expect(logs.join('\n')).toContain('admin@example.com (ADMIN)');
+    expect(logs.join('\n')).not.toContain(secret);
+    expect(errors).toHaveLength(0);
+  });
+
+  it('rejects --password CLI flags and missing credentials in non-TTY mode', async () => {
+    const { container } = createSeedTestContainer();
+    const errors: string[] = [];
+
+    const withCliFlag = await runSeedAdmin({
+      argv: ['--email', 'a@b.com', '--password', 'LeakedInPs123!'],
+      env: {},
+      isTTY: false,
+      errorLog: (line) => errors.push(line),
+    });
+    expect(withCliFlag.ok).toBe(false);
+    expect(errors.join('\n')).toContain('disabled');
+    expect(errors.join('\n')).not.toContain('LeakedInPs123!');
+
+    const missingErrors: string[] = [];
+    const missingEnv = await runSeedAdmin({
+      argv: [],
+      env: {},
+      isTTY: false,
+      containerFactory: () => container,
+      errorLog: (line) => missingErrors.push(line),
+    });
+    expect(missingEnv.ok).toBe(false);
+    expect(missingErrors.join('\n')).toContain('ADMIN_PASSWORD');
+  });
+
+  it('masks interactive password input and handles cancellation cleanly', async () => {
+    const { container, users } = createSeedTestContainer();
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let rendered = '';
+    output.on('data', (chunk) => {
+      rendered += String(chunk);
+    });
+
+    const secret = 'HiddenTtyPass99!';
+    const runPromise = runSeedAdmin({
+      argv: ['--email', 'tty-admin@example.com'],
+      env: {},
+      input,
+      output,
+      isTTY: true,
+      connect: async () => {},
+      disconnect: async () => {},
+      containerFactory: () => container,
+      log: (line) => logs.push(line),
+      errorLog: (line) => errors.push(line),
+    });
+
+    // Submit empty password first to verify validation keeps prompt active, then valid password
+    setTimeout(() => {
+      input.write('\r');
+    }, 20);
+    setTimeout(() => {
+      for (const ch of secret) {
+        input.write(ch);
+      }
+      input.write('\r');
+    }, 60);
+
+    const res = await runPromise;
+    expect(res).toEqual({ ok: true, email: 'tty-admin@example.com' });
+    expect(users).toHaveLength(1);
+    expect(rendered).not.toContain(secret);
+    expect(logs.join('\n')).not.toContain(secret);
+    expect(errors).toHaveLength(0);
+
+    // Verify Ctrl+C cancellation
+    const cancelInput = new PassThrough();
+    const cancelOutput = new PassThrough();
+    let cancelRendered = '';
+    cancelOutput.on('data', (chunk) => {
+      cancelRendered += String(chunk);
+    });
+
+    const cancelPromise = runSeedAdmin({
+      argv: ['--email', 'cancel@example.com'],
+      env: {},
+      input: cancelInput,
+      output: cancelOutput,
+      isTTY: true,
+      connect: async () => {},
+      disconnect: async () => {},
+      containerFactory: () => container,
+    });
+
+    setTimeout(() => {
+      cancelInput.write('\u0003');
+    }, 20);
+
+    const cancelled = await cancelPromise;
+    expect(cancelled.ok).toBe(false);
+    expect(cancelRendered).toContain('cancelled');
+  });
+
+  it('formats database schema, auth, and connection errors clearly', () => {
+    expect(formatSeedAdminError({ code: 'P2021', message: 'table does not exist' })).toContain(
+      'pnpm db:migrate'
+    );
+    expect(formatSeedAdminError({ code: 'P1000', message: 'auth failed' })).toContain(
+      'authentication failed'
+    );
+    expect(
+      formatSeedAdminError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' })
+    ).toContain('compose.mjs');
+  });
+});

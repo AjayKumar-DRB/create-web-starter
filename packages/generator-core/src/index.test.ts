@@ -6,9 +6,12 @@ import { resolveGeneratorConfig } from '@web-starter/schemas';
 import {
   buildDockerCompose,
   buildEnvExample,
+  buildGeneratedReadme,
   generateProject,
   mergePackageJson,
   normalizeOutputRelPath,
+  resolveCatalogDependencies,
+  rewriteModuleSpecifiers,
 } from './index.js';
 
 const tempDirs: string[] = [];
@@ -88,5 +91,57 @@ describe('generator-core utilities', () => {
     expect(result.filesWritten).toContain('.gitignore');
     expect(result.filesWritten).toContain('README.md');
     await expect(fs.stat(targetDir)).rejects.toThrow();
+  });
+
+  it('rewrites module specifiers without altering comments or runtime string literals', () => {
+    const input = [
+      "// import { untouched } from '@app/core';",
+      "import { AuthService } from '@app/core';",
+      "export type { UserDto } from '@app/validation';",
+      "import '@app/config/load-env';",
+      'const msg = "Do not touch \'@app/core\' in prose";',
+      'const tmpl = `Also keep ${"@app/core"} inside template strings`;',
+      "vi.mock('@app/database', () => ({}));",
+    ].join('\n');
+
+    const output = rewriteModuleSpecifiers(input, (spec) => {
+      if (spec === '@app/core') return './shared/core/index.js';
+      if (spec === '@app/validation') return './shared/validation/index.js';
+      if (spec === '@app/config/load-env') return './shared/config/load-env.mjs';
+      if (spec === '@app/database') return './shared/database/index.js';
+      return null;
+    });
+
+    expect(output).toContain("// import { untouched } from '@app/core';");
+    expect(output).toContain("import { AuthService } from './shared/core/index.js';");
+    expect(output).toContain("export type { UserDto } from './shared/validation/index.js';");
+    expect(output).toContain("import './shared/config/load-env.mjs';");
+    expect(output).toContain('const msg = "Do not touch \'@app/core\' in prose";');
+    expect(output).toContain('const tmpl = `Also keep ${"@app/core"} inside template strings`;');
+    expect(output).toContain("vi.mock('./shared/database/index.js', () => ({}));");
+  });
+
+  it('resolves catalog specs and generates structure-specific README docs', () => {
+    const resolved = resolveCatalogDependencies(
+      { '@demo/core': 'workspace:*', zod: 'catalog:', picocolors: '^1.1.1' },
+      { zod: '^4.6.7' },
+      '@demo'
+    );
+    expect(resolved).toEqual({ picocolors: '^1.1.1', zod: '^4.6.7' });
+
+    const separateCfg = resolveGeneratorConfig({
+      projectName: 'sep-app',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'postgres',
+      postgresPort: 5434,
+      redis: true,
+      redisPort: 6380,
+    });
+    const readme = buildGeneratedReadme(separateCfg);
+    expect(readme).toContain('Separate standalone projects (`frontend/` + `backend/`)');
+    expect(readme).toContain('POSTGRES_PORT=5434');
+    expect(readme).toContain('REDIS_PORT=6380');
+    expect(readme).toContain('pnpm --dir backend seed:admin');
   });
 });

@@ -62,4 +62,63 @@ describe('GeneratorConfig schemas', () => {
       })
     ).toThrow(/incompatible/);
   });
+
+  it('defaults structure to monorepo and validates host ports & duplicate ports', () => {
+    const defaults = resolveGeneratorConfig({
+      projectName: 'port-defaults',
+      backend: 'express',
+      database: 'postgres',
+    });
+    expect(defaults.structure).toBe('monorepo');
+    expect(defaults.postgresPort).toBe(5432);
+    expect(defaults.mongodbPort).toBe(27017);
+    expect(defaults.redisPort).toBe(6379);
+
+    const custom = resolveGeneratorConfig({
+      projectName: 'port-custom',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'both',
+      primaryDatabase: 'postgres',
+      postgresPort: 5433,
+      mongodbPort: 27018,
+      redis: true,
+      redisPort: 6380,
+    });
+    expect(custom.structure).toBe('separate');
+    expect(custom.postgresPort).toBe(5433);
+    expect(custom.mongodbPort).toBe(27018);
+    expect(custom.redisPort).toBe(6380);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'port-range',
+        backend: 'express',
+        database: 'postgres',
+        postgresPort: 70000,
+      })
+    ).toThrow();
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'port-dup-db',
+        backend: 'express',
+        database: 'both',
+        primaryDatabase: 'postgres',
+        postgresPort: 5432,
+        mongodbPort: 5432,
+      })
+    ).toThrow(/Duplicate host port 5432/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'port-dup-redis',
+        backend: 'express',
+        database: 'postgres',
+        postgresPort: 6379,
+        redis: true,
+        redisPort: 6379,
+      })
+    ).toThrow(/Duplicate host port 6379/);
+  });
 });

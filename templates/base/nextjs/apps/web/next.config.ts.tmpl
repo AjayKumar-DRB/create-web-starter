@@ -1,4 +1,7 @@
 import type { NextConfig } from 'next';
+import { loadWorkspaceEnv } from '{{PROJECT_SCOPE}}/config/load-env';
+
+loadWorkspaceEnv();
 
 const nextConfig: NextConfig = {};
 

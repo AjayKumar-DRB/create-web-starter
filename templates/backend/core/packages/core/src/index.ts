@@ -5,4 +5,5 @@ export * from './security.js';
 export * from './auth.service.js';
 export * from './theme.service.js';
 export * from './notes.service.js';
+export * from './seed-admin-helpers.js';
 export * from './wiring.js';

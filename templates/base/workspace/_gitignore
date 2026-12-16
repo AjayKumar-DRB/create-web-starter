@@ -1,11 +1,14 @@
 node_modules/
 dist/
 .next/
-.vite/
 coverage/
 *.tsbuildinfo
 .env
 .env.local
+.env.*.local
+**/.env
+**/.env.local
+**/.env.*.local
+generated/
 playwright-report/
 test-results/
-packages/database/generated/

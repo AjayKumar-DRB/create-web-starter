@@ -8,7 +8,9 @@ import {
   BackendFrameworkSchema,
   DatabaseOptionSchema,
   FrontendFrameworkSchema,
+  PortSchema,
   PrimaryDatabaseSchema,
+  ProjectStructureSchema,
   resolveGeneratorConfig,
 } from '@web-starter/schemas';
 import { defineCommand, runMain } from 'citty';
@@ -21,6 +23,7 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const KNOWN_ARG_KEYS = new Set([
   '_',
   'projectName',
+  'structure',
   'frontend',
   'backend',
   'b',
@@ -28,7 +31,13 @@ const KNOWN_ARG_KEYS = new Set([
   'd',
   'primary-db',
   'primaryDb',
+  'postgres-port',
+  'postgresPort',
+  'mongodb-port',
+  'mongodbPort',
   'redis',
+  'redis-port',
+  'redisPort',
   'install',
   'overwrite',
   'dry-run',
@@ -126,7 +135,7 @@ function readCliVersion(): string {
   } catch {
     // Fallback if package.json is unavailable
   }
-  return '0.1.1';
+  return '0.1.2';
 }
 
 const main = defineCommand({
@@ -141,6 +150,10 @@ const main = defineCommand({
       type: 'positional',
       description: 'Name / directory of the new project',
       required: false,
+    },
+    structure: {
+      type: 'string',
+      description: 'Project structure (monorepo | separate)',
     },
     frontend: {
       type: 'string',
@@ -160,9 +173,21 @@ const main = defineCommand({
       type: 'string',
       description: 'Primary database when database=both (postgres | mongodb)',
     },
+    'postgres-port': {
+      type: 'string',
+      description: 'PostgreSQL host port (default: 5432)',
+    },
+    'mongodb-port': {
+      type: 'string',
+      description: 'MongoDB host port (default: 27017)',
+    },
     redis: {
       type: 'boolean',
       description: 'Enable or disable Redis (--redis / --no-redis)',
+    },
+    'redis-port': {
+      type: 'string',
+      description: 'Redis host port (default: 6379)',
     },
     install: {
       type: 'boolean',
@@ -183,6 +208,11 @@ const main = defineCommand({
     try {
       assertKnownArgs(args as Record<string, unknown>);
 
+      const parsedStructure = parseOptionFlag(
+        '--structure',
+        ProjectStructureSchema,
+        args.structure
+      );
       const parsedFrontend = parseOptionFlag('--frontend', FrontendFrameworkSchema, args.frontend);
       const parsedBackend = parseOptionFlag('--backend', BackendFrameworkSchema, args.backend);
       const parsedDatabase = parseOptionFlag('--database', DatabaseOptionSchema, args.database);
@@ -191,6 +221,13 @@ const main = defineCommand({
         PrimaryDatabaseSchema,
         args['primary-db']
       );
+      const parsedPostgresPort = parseOptionFlag(
+        '--postgres-port',
+        PortSchema,
+        args['postgres-port']
+      );
+      const parsedMongodbPort = parseOptionFlag('--mongodb-port', PortSchema, args['mongodb-port']);
+      const parsedRedisPort = parseOptionFlag('--redis-port', PortSchema, args['redis-port']);
 
       if (
         parsedDatabase &&
@@ -226,22 +263,30 @@ const main = defineCommand({
       const rawInput = hasAllRequiredFlags
         ? {
             projectName: args.projectName!,
+            structure: parsedStructure ?? 'monorepo',
             frontend: parsedFrontend ?? 'nextjs',
             backend: parsedBackend!,
             database: parsedDatabase!,
             primaryDatabase: parsedPrimaryDb,
+            postgresPort: parsedPostgresPort ?? 5432,
+            mongodbPort: parsedMongodbPort ?? 27017,
             redis: args.redis ?? false,
+            redisPort: parsedRedisPort ?? 6379,
             install: args.install ?? false,
             overwrite: args.overwrite,
             dryRun: args['dry-run'],
           }
         : await runInteractivePrompts({
             projectName: args.projectName,
+            structure: parsedStructure,
             frontend: parsedFrontend,
             backend: parsedBackend,
             database: parsedDatabase,
             primaryDb: parsedPrimaryDb,
+            postgresPort: parsedPostgresPort,
+            mongodbPort: parsedMongodbPort,
             redis: args.redis,
+            redisPort: parsedRedisPort,
             install: args.install,
             overwrite: args.overwrite,
             dryRun: args['dry-run'],
@@ -299,16 +344,31 @@ const main = defineCommand({
       let installed = false;
       if (config.install) {
         const installSpin = hasAllRequiredFlags ? null : spinner();
-        installSpin?.start('Installing workspace dependencies via pnpm...');
+        installSpin?.start(
+          config.structure === 'separate'
+            ? 'Installing backend and frontend dependencies via pnpm...'
+            : 'Installing workspace dependencies via pnpm...'
+        );
         try {
-          await runPnpmInstall(targetDir);
+          if (config.structure === 'separate') {
+            await runPnpmInstall(path.join(targetDir, 'backend'));
+            await runPnpmInstall(path.join(targetDir, 'frontend'));
+          } else {
+            await runPnpmInstall(targetDir);
+          }
           installed = true;
           installSpin?.stop('Dependencies installed');
         } catch (err) {
           installSpin?.stop('Dependency installation failed');
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(pc.yellow(msg));
-          console.warn(pc.yellow('You can retry manually with `pnpm install`.'));
+          console.warn(
+            pc.yellow(
+              config.structure === 'separate'
+                ? 'You can retry manually with `pnpm --dir backend install && pnpm --dir frontend install`.'
+                : 'You can retry manually with `pnpm install`.'
+            )
+          );
         }
       }
 
@@ -317,13 +377,14 @@ const main = defineCommand({
           pc.green(`Scaffolded ${config.projectName} (${result.filesWritten.length} files)`)
         );
       } else {
-        printSuccessOutro(
-          config.projectScope,
-          config.projectName,
+        printSuccessOutro({
+          structure: config.structure,
+          projectScope: config.projectScope,
+          projectName: config.projectName,
           targetDir,
           installed,
-          config.hasPostgres
-        );
+          hasPostgres: config.hasPostgres,
+        });
       }
     } catch (err) {
       if (err instanceof CliUsageError || err instanceof ZodError) {

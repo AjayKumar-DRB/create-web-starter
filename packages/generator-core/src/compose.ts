@@ -16,6 +16,11 @@ import {
   mergePackageJson,
   type PackageJsonLike,
 } from './mergers/package-json.js';
+import { buildGeneratedReadme } from './mergers/readme.js';
+import {
+  normalizeNamedImportsFormatting,
+  transformToSeparateStructure,
+} from './structure-mapper.js';
 import {
   createTemplateContext,
   findUnresolvedPlaceholders,
@@ -311,13 +316,20 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
       if (isTextFile(unixRel)) {
         const rawText = await fs.readFile(srcPath, 'utf8');
         const rendered = interpolateTemplate(rawText, ctx);
-        const unresolved = findUnresolvedPlaceholders(rendered);
+        const normalized =
+          outRel.endsWith('.ts') ||
+          outRel.endsWith('.tsx') ||
+          outRel.endsWith('.mts') ||
+          outRel.endsWith('.mjs')
+            ? normalizeNamedImportsFormatting(rendered)
+            : rendered;
+        const unresolved = findUnresolvedPlaceholders(normalized);
         if (unresolved.length > 0) {
           throw new Error(
             `Unresolved placeholders ${unresolved.join(', ')} in ${layerId}/${unixRel}`
           );
         }
-        fileBuffer.set(outRel, rendered);
+        fileBuffer.set(outRel, normalized);
       } else {
         const rawBytes = await fs.readFile(srcPath);
         fileBuffer.set(outRel, rawBytes);
@@ -362,7 +374,7 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     }
   }
 
-  // Synthesize root workspace catalog, .env.example, docker-compose.yml, and database/core wiring
+  // Synthesize root workspace catalog, .env.example, docker-compose.yml, README, and database/core wiring
   if (Object.keys(catalog).length > 0) {
     fileBuffer.set('pnpm-workspace.yaml', buildWorkspaceYaml(catalog));
   }
@@ -370,6 +382,7 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     fileBuffer.set('.env.example', buildEnvExample(envEntries));
   }
   fileBuffer.set('infrastructure/docker-compose.yml', buildDockerCompose(dockerFragments));
+  fileBuffer.set('README.md', buildGeneratedReadme(config));
 
   if (fileBuffer.has('packages/database/package.json')) {
     fileBuffer.set('packages/database/src/index.ts', synthesizeDatabaseBarrel(config));
@@ -378,14 +391,43 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     fileBuffer.set('packages/core/src/wiring.ts', synthesizeCoreWiring(config));
   }
 
-  const filesWritten = Array.from(fileBuffer.keys()).toSorted();
+  const finalBuffer =
+    config.structure === 'separate'
+      ? transformToSeparateStructure({ sourceBuffer: fileBuffer, config, catalog, envEntries })
+      : fileBuffer;
+
+  if (config.structure === 'separate') {
+    if (finalBuffer.has('pnpm-workspace.yaml') || finalBuffer.has('package.json')) {
+      throw new Error('Separate structure must not contain root workspace manifests.');
+    }
+    for (const [relPath, content] of finalBuffer.entries()) {
+      if (typeof content !== 'string') continue;
+      if (
+        (relPath === 'frontend/package.json' || relPath === 'backend/package.json') &&
+        (content.includes('"catalog:"') || content.includes('"workspace:'))
+      ) {
+        throw new Error(`Unresolved workspace/catalog dependency in ${relPath}`);
+      }
+      if (
+        (relPath.endsWith('.ts') ||
+          relPath.endsWith('.tsx') ||
+          relPath.endsWith('.mts') ||
+          relPath.endsWith('.mjs')) &&
+        content.includes(`${config.projectScope}/`)
+      ) {
+        throw new Error(`Unresolved workspace package reference in ${relPath}`);
+      }
+    }
+  }
+
+  const filesWritten = Array.from(finalBuffer.keys()).toSorted();
 
   if (!config.dryRun) {
     onProgress?.(`Writing ${filesWritten.length} files`);
     for (const relPath of filesWritten) {
       const destPath = path.join(targetDir, relPath);
       await fs.mkdir(path.dirname(destPath), { recursive: true });
-      const content = fileBuffer.get(relPath)!;
+      const content = finalBuffer.get(relPath)!;
       await fs.writeFile(destPath, content);
     }
   }

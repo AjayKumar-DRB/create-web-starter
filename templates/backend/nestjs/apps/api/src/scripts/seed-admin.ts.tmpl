@@ -1,32 +1,141 @@
-import { AuthService, createRuntimeContainer } from '{{PROJECT_SCOPE}}/core';
+import path from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import { cancel, isCancel, password, text } from '@clack/prompts';
+import { loadWorkspaceEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  AuthService,
+  SEED_ADMIN_USAGE,
+  createRuntimeContainer,
+  formatSeedAdminError,
+  parseSeedAdminCliArgs,
+  type RuntimeContainer,
+} from '{{PROJECT_SCOPE}}/core';
 import { connectAllServices, disconnectAllServices } from '{{PROJECT_SCOPE}}/database';
+import { RegisterSchema } from '{{PROJECT_SCOPE}}/validation';
 
-async function main() {
-  const email = process.env.ADMIN_EMAIL;
-  const password = process.env.ADMIN_PASSWORD;
-  const name = process.env.ADMIN_NAME ?? 'Administrator';
+export interface SeedAdminRunOptions {
+  argv?: string[];
+  env?: NodeJS.ProcessEnv;
+  input?: Readable;
+  output?: Writable;
+  isTTY?: boolean;
+  connect?: () => Promise<void>;
+  disconnect?: () => Promise<void>;
+  containerFactory?: () => RuntimeContainer;
+  log?: (line: string) => void;
+  errorLog?: (line: string) => void;
+}
 
-  if (!email || !password) {
-    console.error(
-      'Usage: ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=strongpassword pnpm seed:admin'
-    );
-    process.exit(1);
+export interface SeedAdminRunResult {
+  ok: boolean;
+  email?: string;
+}
+
+export async function runSeedAdmin(options: SeedAdminRunOptions = {}): Promise<SeedAdminRunResult> {
+  const env = options.env ?? process.env;
+  if (env === process.env && env.NODE_ENV !== 'test') {
+    loadWorkspaceEnv();
   }
 
-  await connectAllServices();
+  const log = options.log ?? console.log;
+  const errorLog = options.errorLog ?? console.error;
+  const interactive = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const promptStreams = {
+    ...(options.input ? { input: options.input } : {}),
+    ...(options.output ? { output: options.output } : {}),
+  };
+
+  let cliArgs: ReturnType<typeof parseSeedAdminCliArgs>;
   try {
-    const container = createRuntimeContainer();
+    cliArgs = parseSeedAdminCliArgs(options.argv ?? process.argv.slice(2));
+  } catch (err) {
+    errorLog(formatSeedAdminError(err));
+    return { ok: false };
+  }
+
+  if (cliArgs.help) {
+    log(SEED_ADMIN_USAGE);
+    return { ok: true };
+  }
+
+  let email = cliArgs.email ?? env.ADMIN_EMAIL;
+  const name = cliArgs.name ?? env.ADMIN_NAME ?? 'Administrator';
+  let adminPassword = env.ADMIN_PASSWORD;
+
+  if (!email) {
+    if (!interactive) {
+      errorLog(SEED_ADMIN_USAGE);
+      return { ok: false };
+    }
+    const promptedEmail = await text({
+      message: 'Administrator email:',
+      placeholder: 'admin@example.com',
+      ...promptStreams,
+      validate: (val) => {
+        const res = RegisterSchema.shape.email.safeParse(val ?? '');
+        return res.success ? undefined : (res.error.issues[0]?.message ?? 'Valid email required');
+      },
+    });
+    if (isCancel(promptedEmail)) {
+      cancel('Admin seeding cancelled.', promptStreams);
+      return { ok: false };
+    }
+    email = promptedEmail;
+  }
+
+  if (!adminPassword) {
+    if (!interactive) {
+      errorLog(SEED_ADMIN_USAGE);
+      return { ok: false };
+    }
+    const promptedPassword = await password({
+      message: 'Administrator password (min 8 characters):',
+      ...promptStreams,
+      validate: (val) => {
+        const res = RegisterSchema.shape.password.safeParse(val ?? '');
+        return res.success ? undefined : (res.error.issues[0]?.message ?? 'Invalid password');
+      },
+    });
+    if (isCancel(promptedPassword)) {
+      cancel('Admin seeding cancelled.', promptStreams);
+      return { ok: false };
+    }
+    adminPassword = promptedPassword;
+  }
+
+  const connect = options.connect ?? connectAllServices;
+  const disconnect = options.disconnect ?? disconnectAllServices;
+  const containerFactory = options.containerFactory ?? createRuntimeContainer;
+
+  try {
+    await connect();
+    const container = containerFactory();
     const authService = new AuthService(
       container.userRepo,
       container.sessionRepo,
       container.cache,
       container.rateLimiter
     );
-    const admin = await authService.createSeedAdmin({ email, password, name });
-    console.log(`Admin ready: ${admin.email} (${admin.role})`);
+    const admin = await authService.createSeedAdmin({ email, password: adminPassword, name });
+    log(`Admin ready: ${admin.email} (${admin.role})`);
+    return { ok: true, email: admin.email };
+  } catch (err) {
+    errorLog(formatSeedAdminError(err));
+    return { ok: false };
   } finally {
-    await disconnectAllServices();
+    await disconnect();
   }
 }
 
-void main();
+const isEntrypoint =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isEntrypoint) {
+  void runSeedAdmin().then((res) => {
+    if (!res.ok) {
+      process.exitCode = 1;
+    }
+  });
+}

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const ProjectStructureSchema = z.enum(['monorepo', 'separate']);
+export type ProjectStructure = z.infer<typeof ProjectStructureSchema>;
+
 export const FrontendFrameworkSchema = z.enum(['nextjs']);
 export type FrontendFramework = z.infer<typeof FrontendFrameworkSchema>;
 
@@ -11,6 +14,23 @@ export type DatabaseOption = z.infer<typeof DatabaseOptionSchema>;
 
 export const PrimaryDatabaseSchema = z.enum(['postgres', 'mongodb']);
 export type PrimaryDatabase = z.infer<typeof PrimaryDatabaseSchema>;
+
+export const PortSchema = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .trim()
+      .refine((val) => /^\d+$/.test(val), 'Port must be an integer between 1 and 65535')
+      .transform((val) => Number.parseInt(val, 10)),
+  ])
+  .pipe(
+    z
+      .number()
+      .int('Port must be an integer')
+      .min(1, 'Port must be between 1 and 65535')
+      .max(65535, 'Port must be between 1 and 65535')
+  );
 
 const PROJECT_NAME_REGEX = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
 
@@ -26,11 +46,15 @@ export const ProjectNameSchema = z
 
 export const RawGeneratorInputSchema = z.object({
   projectName: ProjectNameSchema,
+  structure: ProjectStructureSchema.default('monorepo'),
   frontend: FrontendFrameworkSchema.default('nextjs'),
   backend: BackendFrameworkSchema,
   database: DatabaseOptionSchema,
   primaryDatabase: PrimaryDatabaseSchema.optional(),
+  postgresPort: PortSchema.default(5432),
+  mongodbPort: PortSchema.default(27017),
   redis: z.boolean().default(false),
+  redisPort: PortSchema.default(6379),
   install: z.boolean().default(false),
   overwrite: z.boolean().default(false),
   dryRun: z.boolean().default(false),
@@ -41,6 +65,7 @@ export type RawGeneratorInput = z.input<typeof RawGeneratorInputSchema>;
 export interface GeneratorConfig {
   projectName: string;
   projectScope: string;
+  structure: ProjectStructure;
   frontend: FrontendFramework;
   backend: BackendFramework;
   database: DatabaseOption;
@@ -48,7 +73,10 @@ export interface GeneratorConfig {
   secondaryDatabase: PrimaryDatabase | null;
   hasPostgres: boolean;
   hasMongodb: boolean;
+  postgresPort: number;
+  mongodbPort: number;
   redis: boolean;
+  redisPort: number;
   install: boolean;
   overwrite: boolean;
   dryRun: boolean;
@@ -75,6 +103,25 @@ export function resolveGeneratorConfig(raw: RawGeneratorInput): GeneratorConfig 
     primaryDatabase = parsed.database;
   }
 
+  const hasPostgres = parsed.database === 'postgres' || parsed.database === 'both';
+  const hasMongodb = parsed.database === 'mongodb' || parsed.database === 'both';
+
+  const enabledPorts: Array<{ service: string; port: number }> = [];
+  if (hasPostgres) enabledPorts.push({ service: 'PostgreSQL', port: parsed.postgresPort });
+  if (hasMongodb) enabledPorts.push({ service: 'MongoDB', port: parsed.mongodbPort });
+  if (parsed.redis) enabledPorts.push({ service: 'Redis', port: parsed.redisPort });
+
+  const seenPorts = new Map<number, string>();
+  for (const entry of enabledPorts) {
+    const existing = seenPorts.get(entry.port);
+    if (existing) {
+      throw new Error(
+        `Duplicate host port ${entry.port} assigned to ${existing} and ${entry.service}. Assign distinct ports.`
+      );
+    }
+    seenPorts.set(entry.port, entry.service);
+  }
+
   const secondaryDatabase: PrimaryDatabase | null =
     parsed.database === 'both' ? (primaryDatabase === 'postgres' ? 'mongodb' : 'postgres') : null;
 
@@ -83,14 +130,18 @@ export function resolveGeneratorConfig(raw: RawGeneratorInput): GeneratorConfig 
   return {
     projectName: parsed.projectName,
     projectScope: `@${scopeSlug}`,
+    structure: parsed.structure,
     frontend: parsed.frontend,
     backend: parsed.backend,
     database: parsed.database,
     primaryDatabase,
     secondaryDatabase,
-    hasPostgres: parsed.database === 'postgres' || parsed.database === 'both',
-    hasMongodb: parsed.database === 'mongodb' || parsed.database === 'both',
+    hasPostgres,
+    hasMongodb,
+    postgresPort: parsed.postgresPort,
+    mongodbPort: parsed.mongodbPort,
     redis: parsed.redis,
+    redisPort: parsed.redisPort,
     install: parsed.install,
     overwrite: parsed.overwrite,
     dryRun: parsed.dryRun,

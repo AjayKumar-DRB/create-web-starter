@@ -1,4 +1,17 @@
 import { z } from 'zod';
+import { loadWorkspaceEnv, resetWorkspaceEnvState } from '{{PROJECT_SCOPE}}/config/load-env';
+
+export { loadWorkspaceEnv, resetWorkspaceEnvState };
+
+export const DEV_DEFAULT_SESSION_SECRET = 'dev-only-session-secret-change-me';
+
+const DISALLOWED_PRODUCTION_SECRETS = new Set([
+  DEV_DEFAULT_SESSION_SECRET,
+  'replace-with-at-least-32-char-random-secret',
+  'changeme',
+  'change-me',
+  'secret',
+]);
 
 export type TrustProxyValue = boolean | number;
 
@@ -38,7 +51,7 @@ export function parseTrustProxy(raw: unknown): TrustProxyValue {
   throw new Error('TRUST_PROXY must be false, true, or a positive integer');
 }
 
-const EnvSchema = z.object({
+const BaseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   WEB_PORT: z.coerce.number().int().positive().default(3000),
   API_PORT: z.coerce.number().int().positive().default(4000),
@@ -62,14 +75,57 @@ const EnvSchema = z.object({
         return z.NEVER;
       }
     }),
-  SESSION_SECRET: z
-    .string()
-    .min(16, 'SESSION_SECRET must be at least 16 characters')
-    .default('dev-only-session-secret-change-me'),
+  SESSION_SECRET: z.string().optional(),
   POSTGRES_URL: z.string().optional(),
   MONGODB_URI: z.string().optional(),
   REDIS_URL: z.string().optional(),
 });
+
+const EnvSchema = BaseEnvSchema.superRefine((data, ctx) => {
+  const rawSecret = data.SESSION_SECRET;
+  const trimmed = rawSecret?.trim() ?? '';
+
+  if (data.NODE_ENV === 'production') {
+    if (!rawSecret || trimmed.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SESSION_SECRET'],
+        message:
+          'SESSION_SECRET is required in production (set a unique random string of at least 16 characters; 32+ recommended).',
+      });
+      return;
+    }
+    if (trimmed.length < 16) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SESSION_SECRET'],
+        message: 'SESSION_SECRET must be at least 16 characters',
+      });
+      return;
+    }
+    if (DISALLOWED_PRODUCTION_SECRETS.has(trimmed.toLowerCase())) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SESSION_SECRET'],
+        message:
+          'SESSION_SECRET cannot use an example placeholder or development default when NODE_ENV=production.',
+      });
+      return;
+    }
+    return;
+  }
+
+  if (rawSecret !== undefined && trimmed.length < 16) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['SESSION_SECRET'],
+      message: 'SESSION_SECRET must be at least 16 characters',
+    });
+  }
+}).transform((data) => ({
+  ...data,
+  SESSION_SECRET: data.SESSION_SECRET ?? DEV_DEFAULT_SESSION_SECRET,
+}));
 
 export type AppEnv = z.infer<typeof EnvSchema>;
 
@@ -77,9 +133,13 @@ let cachedEnv: AppEnv | null = null;
 
 export function resetEnvCache(): void {
   cachedEnv = null;
+  resetWorkspaceEnvState();
 }
 
 export function loadEnv(source: Record<string, string | undefined> = process.env): AppEnv {
+  if (source === process.env && source.NODE_ENV !== 'test') {
+    loadWorkspaceEnv();
+  }
   if (cachedEnv && source === process.env) {
     return cachedEnv;
   }

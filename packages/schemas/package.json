@@ -25,5 +25,8 @@
     "typescript": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
+  },
+  "engines": {
+    "node": "^22.21.0 || ^24.10.0 || ^26.0.0"
   }
 }

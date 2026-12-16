@@ -13,7 +13,10 @@
       "scripts": {
         "db:generate": "pnpm --filter {{PROJECT_SCOPE}}/database db:generate",
         "db:migrate": "pnpm --filter {{PROJECT_SCOPE}}/database db:migrate",
-        "db:deploy": "pnpm --filter {{PROJECT_SCOPE}}/database db:deploy"
+        "db:deploy": "pnpm --filter {{PROJECT_SCOPE}}/database db:deploy",
+        "infra:up": "node infrastructure/compose.mjs up -d",
+        "infra:down": "node infrastructure/compose.mjs down",
+        "infra:logs": "node infrastructure/compose.mjs logs -f"
       }
     },
     "packages/database/package.json": {
@@ -36,16 +39,21 @@
   },
   "envVars": [
     {
+      "key": "POSTGRES_PORT",
+      "value": "{{POSTGRES_PORT}}",
+      "comment": "Host port mapped to PostgreSQL container (internal container port stays 5432)"
+    },
+    {
       "key": "POSTGRES_URL",
-      "value": "postgresql://postgres:postgres@localhost:5432/{{PROJECT_NAME}}?schema=public",
-      "comment": "PostgreSQL connection string"
+      "value": "postgresql://postgres:postgres@localhost:{{POSTGRES_PORT}}/{{PROJECT_NAME}}?schema=public",
+      "comment": "PostgreSQL host connection string (inside Docker network use postgres:5432)"
     }
   ],
   "dockerServices": [
     {
       "serviceName": "postgres",
       "volumeName": "postgres_data",
-      "yaml": "  postgres:\n    image: postgres:17-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '5432:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  postgres:\n    image: postgres:17-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '${POSTGRES_PORT:-{{POSTGRES_PORT}}}:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

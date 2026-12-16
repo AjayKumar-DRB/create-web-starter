@@ -1,0 +1,119 @@
+import { parseArgs } from 'node:util';
+import { ValidationError } from './errors.js';
+
+export const SEED_ADMIN_USAGE = [
+  'Usage:',
+  '  Interactive (hidden password prompt):',
+  '    pnpm seed:admin --email admin@example.com',
+  '',
+  '  Non-interactive (automation):',
+  '    Bash:       ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD="StrongPassword123!" pnpm seed:admin',
+  '    PowerShell: $env:ADMIN_EMAIL="admin@example.com"; $env:ADMIN_PASSWORD="StrongPassword123!"; pnpm seed:admin',
+].join('\n');
+
+export interface ParsedSeedAdminCliArgs {
+  email?: string;
+  name?: string;
+  help: boolean;
+}
+
+export function parseSeedAdminCliArgs(argv: string[]): ParsedSeedAdminCliArgs {
+  const args = argv[0] === '--' ? argv.slice(1) : argv;
+
+  for (const token of args) {
+    if (
+      token === '--password' ||
+      token === '-p' ||
+      token.startsWith('--password=') ||
+      token.startsWith('-p=')
+    ) {
+      throw new ValidationError(
+        'Passing passwords via CLI arguments (--password / -p) is disabled to keep credentials out of shell history and process lists. Use ADMIN_PASSWORD or the interactive prompt.'
+      );
+    }
+  }
+
+  const parsed = (() => {
+    try {
+      return parseArgs({
+        args,
+        options: {
+          email: { type: 'string', short: 'e' },
+          name: { type: 'string', short: 'n' },
+          help: { type: 'boolean', short: 'h', default: false },
+        },
+        allowPositionals: false,
+        strict: true,
+      });
+    } catch (err) {
+      throw new ValidationError(
+        err instanceof Error ? err.message : 'Invalid seed:admin arguments'
+      );
+    }
+  })();
+
+  return {
+    email: typeof parsed.values.email === 'string' ? parsed.values.email : undefined,
+    name: typeof parsed.values.name === 'string' ? parsed.values.name : undefined,
+    help: Boolean(parsed.values.help),
+  };
+}
+
+function collectErrorSignals(
+  err: unknown,
+  codes: Set<string>,
+  names: Set<string>,
+  messages: string[],
+  depth = 0
+): void {
+  if (!err || typeof err !== 'object' || depth > 4) {
+    if (typeof err === 'string') messages.push(err);
+    return;
+  }
+  const rec = err as Record<string, unknown>;
+  if (typeof rec.code === 'string') codes.add(rec.code);
+  if (typeof rec.name === 'string') names.add(rec.name);
+  if (typeof rec.message === 'string') messages.push(rec.message);
+  if ('cause' in rec && rec.cause) {
+    collectErrorSignals(rec.cause, codes, names, messages, depth + 1);
+  }
+}
+
+export function formatSeedAdminError(err: unknown): string {
+  if (err instanceof ValidationError) {
+    return err.message;
+  }
+
+  const codes = new Set<string>();
+  const names = new Set<string>();
+  const messages: string[] = [];
+  collectErrorSignals(err, codes, names, messages);
+  const combined = messages.join(' | ');
+
+  if (codes.has('P2021') || /does not exist in the current database/i.test(combined)) {
+    return 'Database tables do not exist yet. Verify POSTGRES_URL in your .env matches your Docker database and run: pnpm db:migrate';
+  }
+
+  if (
+    codes.has('P1000') ||
+    codes.has('28P01') ||
+    /password authentication failed|authentication failed/i.test(combined)
+  ) {
+    return 'Database authentication failed. Check credentials in your .env and verify no local database on the same host port is intercepting Docker (override POSTGRES_PORT / MONGODB_PORT if needed).';
+  }
+
+  if (
+    codes.has('P1001') ||
+    codes.has('P1002') ||
+    codes.has('ECONNREFUSED') ||
+    names.has('MongoServerSelectionError') ||
+    names.has('MongooseServerSelectionError') ||
+    names.has('DatabaseUnavailableError') ||
+    names.has('PrismaClientInitializationError') ||
+    /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|server selection|connect failed/i.test(combined)
+  ) {
+    return 'Could not connect to database. Ensure Docker containers are running (`pnpm infra:up` or `node infrastructure/compose.mjs up -d`) and verify your host port and connection URL in .env.';
+  }
+
+  return messages[0] ?? (err instanceof Error ? err.message : String(err));
+}

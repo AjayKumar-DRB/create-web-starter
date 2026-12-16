@@ -11,12 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: ['22.18.0', '24.11.0']
+        node-version: ['22.24.0', '24.24.0', '26.15.0']
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
@@ -28,21 +26,37 @@ jobs:
       - run: pnpm test
       - run: pnpm test:matrix
 
-  npm-pack-linux:
+  matrix-full-ubuntu:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        structure: ['monorepo', 'separate']
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.11.0'
+          node-version: '24.24.0'
           cache: pnpm
       - run: npm install -g vite-plus
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Pack and test standalone npm tarball on Linux
+      - run: pnpm exec tsx tests/matrix/run-matrix.ts --structure=${{ matrix.structure }} --full
+
+  npm-pack-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Pack and verify Monorepo + Separate apps from npm tarball on Linux
         run: |
           TMP=$(mktemp -d)
           (cd packages/cli && npm pack --pack-destination "$TMP")
@@ -50,14 +64,48 @@ jobs:
           npm init -y
           npm install "$TMP"/create-web-starter-*.tgz
           ./node_modules/.bin/create-web-starter --help
-          ./node_modules/.bin/create-web-starter --version
-          ./node_modules/.bin/create-web-starter linux-smoke -b express -d postgres --no-redis --no-install
+          VER=$(./node_modules/.bin/create-web-starter --version)
+          echo "CLI version: $VER"
           if grep -q '"catalog:"' node_modules/create-web-starter/package.json; then
             echo "Found unresolved catalog: dependency in packed package.json"
             exit 1
           fi
-          cd linux-smoke
-          pnpm install
-          pnpm build
-          vp check
-          pnpm test
+
+          ./node_modules/.bin/create-web-starter mono-smoke -b express -d postgres --no-redis --no-install
+          (cd mono-smoke && pnpm install && pnpm build && vp check && pnpm test)
+
+          ./node_modules/.bin/create-web-starter sep-smoke --structure separate -b nestjs -d mongodb --no-redis --no-install
+          (cd sep-smoke/backend && pnpm install && pnpm build && vp check && pnpm test)
+          (cd sep-smoke/frontend && pnpm install && pnpm build && vp check && pnpm test)
+
+  cross-platform-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ['windows-latest', 'macos-latest']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: vp check
+      - run: pnpm test
+      - name: Smoke test Monorepo + Separate from npm tarball
+        shell: bash
+        run: |
+          TMP=$(mktemp -d)
+          (cd packages/cli && npm pack --pack-destination "$TMP")
+          cd "$TMP"
+          npm init -y
+          npm install "$TMP"/create-web-starter-*.tgz
+          ./node_modules/.bin/create-web-starter mono-os -b express -d postgres --no-redis --no-install
+          (cd mono-os && pnpm install && pnpm build && vp check && pnpm test)
+          ./node_modules/.bin/create-web-starter sep-os --structure separate -b nestjs -d postgres --postgres-port 5435 --no-redis --no-install
+          (cd sep-os/backend && pnpm install && pnpm build && vp check && pnpm test)
+          (cd sep-os/frontend && pnpm install && pnpm build && vp check && pnpm test)

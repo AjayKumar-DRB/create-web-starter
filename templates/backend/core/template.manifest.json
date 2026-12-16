@@ -2,6 +2,7 @@
   "id": "backend/core",
   "description": "Framework-independent application core (auth, theme, health, notes services & ports)",
   "catalogAdditions": {
-    "@node-rs/argon2": "^2.2.2"
+    "@node-rs/argon2": "^2.2.2",
+    "@clack/prompts": "^1.9.0"
   }
 }

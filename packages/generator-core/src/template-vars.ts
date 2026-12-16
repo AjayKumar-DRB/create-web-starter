@@ -1,9 +1,9 @@
-import crypto from 'node:crypto';
 import type { GeneratorConfig } from '@web-starter/schemas';
 
 export interface TemplateContext {
   PROJECT_NAME: string;
   PROJECT_SCOPE: string;
+  PROJECT_STRUCTURE: string;
   FRONTEND: string;
   BACKEND: string;
   DATABASE: string;
@@ -12,6 +12,11 @@ export interface TemplateContext {
   HAS_POSTGRES: string;
   HAS_MONGODB: string;
   HAS_REDIS: string;
+  POSTGRES_PORT: string;
+  MONGODB_PORT: string;
+  REDIS_PORT: string;
+  INFRA_ENV_PATH: string;
+  INFRA_ENV_EXAMPLE_PATH: string;
   SESSION_SECRET_DEV: string;
 }
 
@@ -36,9 +41,11 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 export function createTemplateContext(config: GeneratorConfig): TemplateContext {
+  const isSeparate = config.structure === 'separate';
   return {
     PROJECT_NAME: config.projectName,
     PROJECT_SCOPE: config.projectScope,
+    PROJECT_STRUCTURE: config.structure,
     FRONTEND: config.frontend,
     BACKEND: config.backend,
     DATABASE: config.database,
@@ -47,7 +54,13 @@ export function createTemplateContext(config: GeneratorConfig): TemplateContext 
     HAS_POSTGRES: String(config.hasPostgres),
     HAS_MONGODB: String(config.hasMongodb),
     HAS_REDIS: String(config.redis),
-    SESSION_SECRET_DEV: crypto.randomBytes(32).toString('hex'),
+    POSTGRES_PORT: String(config.postgresPort),
+    MONGODB_PORT: String(config.mongodbPort),
+    REDIS_PORT: String(config.redisPort),
+    INFRA_ENV_PATH: isSeparate ? 'backend/.env' : '.env',
+    INFRA_ENV_EXAMPLE_PATH: isSeparate ? 'backend/.env.example' : '.env.example',
+    // Keep .env.example strictly placeholder-only; production rejects this value.
+    SESSION_SECRET_DEV: 'replace-with-at-least-32-char-random-secret',
   };
 }
 

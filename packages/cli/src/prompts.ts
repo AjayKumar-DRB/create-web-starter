@@ -3,19 +3,25 @@ import {
   type BackendFramework,
   type DatabaseOption,
   type FrontendFramework,
+  PortSchema,
   type PrimaryDatabase,
   ProjectNameSchema,
+  type ProjectStructure,
   type RawGeneratorInput,
 } from '@web-starter/schemas';
 import pc from 'picocolors';
 
 export interface PartialCliFlags {
   projectName?: string;
+  structure?: ProjectStructure;
   frontend?: FrontendFramework;
   backend?: BackendFramework;
   database?: DatabaseOption;
   primaryDb?: PrimaryDatabase;
+  postgresPort?: number;
+  mongodbPort?: number;
   redis?: boolean;
+  redisPort?: number;
   install?: boolean;
   overwrite?: boolean;
   dryRun?: boolean;
@@ -27,6 +33,38 @@ function unwrapPrompt<T extends string | boolean>(value: T | symbol): T {
     process.exit(0);
   }
   return value;
+}
+
+async function promptHostPort(
+  serviceLabel: string,
+  defaultPort: number,
+  usedPorts: Array<{ service: string; port: number }>
+): Promise<number> {
+  const raw = unwrapPrompt<string>(
+    await text({
+      message: `${serviceLabel} host port:`,
+      placeholder: String(defaultPort),
+      defaultValue: String(defaultPort),
+      validate: (val) => {
+        const trimmed = (val ?? '').trim();
+        const candidate = trimmed === '' ? defaultPort : trimmed;
+        const parsed = PortSchema.safeParse(candidate);
+        if (!parsed.success) {
+          return parsed.error.issues[0]?.message ?? 'Port must be an integer between 1 and 65535';
+        }
+        const conflict = usedPorts.find((entry) => entry.port === parsed.data);
+        if (conflict) {
+          return `Port ${parsed.data} is already assigned to ${conflict.service}. Choose a distinct port.`;
+        }
+        return undefined;
+      },
+    })
+  );
+
+  const trimmed = raw.trim();
+  const port = trimmed === '' ? defaultPort : PortSchema.parse(trimmed);
+  usedPorts.push({ service: serviceLabel, port });
+  return port;
 }
 
 export async function runInteractivePrompts(flags: PartialCliFlags): Promise<RawGeneratorInput> {
@@ -46,6 +84,24 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
       })
     );
   }
+
+  const structure =
+    flags.structure ??
+    unwrapPrompt<ProjectStructure>(
+      await select<ProjectStructure>({
+        message: 'Select project structure:',
+        options: [
+          {
+            value: 'monorepo',
+            label: 'Monorepo (pnpm workspace — apps/web, apps/api, packages/*)',
+          },
+          {
+            value: 'separate',
+            label: 'Separate folders (standalone frontend/ and backend/)',
+          },
+        ],
+      })
+    );
 
   const frontend =
     flags.frontend ??
@@ -99,6 +155,28 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
     );
   }
 
+  const hasPostgres = database === 'postgres' || database === 'both';
+  const hasMongodb = database === 'mongodb' || database === 'both';
+  const usedPorts: Array<{ service: string; port: number }> = [];
+
+  let postgresPort = flags.postgresPort ?? 5432;
+  if (hasPostgres) {
+    if (flags.postgresPort !== undefined) {
+      usedPorts.push({ service: 'PostgreSQL', port: flags.postgresPort });
+    } else {
+      postgresPort = await promptHostPort('PostgreSQL', 5432, usedPorts);
+    }
+  }
+
+  let mongodbPort = flags.mongodbPort ?? 27017;
+  if (hasMongodb) {
+    if (flags.mongodbPort !== undefined) {
+      usedPorts.push({ service: 'MongoDB', port: flags.mongodbPort });
+    } else {
+      mongodbPort = await promptHostPort('MongoDB', 27017, usedPorts);
+    }
+  }
+
   const redis =
     flags.redis !== undefined
       ? flags.redis
@@ -109,23 +187,36 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
           })
         );
 
+  let redisPort = flags.redisPort ?? 6379;
+  if (redis) {
+    if (flags.redisPort !== undefined) {
+      usedPorts.push({ service: 'Redis', port: flags.redisPort });
+    } else {
+      redisPort = await promptHostPort('Redis', 6379, usedPorts);
+    }
+  }
+
   const install =
     flags.install !== undefined
       ? flags.install
       : unwrapPrompt<boolean>(
           await confirm({
-            message: 'Install workspace dependencies with pnpm now?',
+            message: 'Install dependencies with pnpm now?',
             initialValue: true,
           })
         );
 
   return {
     projectName,
+    structure,
     frontend,
     backend,
     database,
     primaryDatabase,
+    postgresPort,
+    mongodbPort,
     redis,
+    redisPort,
     install,
     overwrite: flags.overwrite ?? false,
     dryRun: flags.dryRun ?? false,
@@ -144,25 +235,39 @@ export async function confirmOverwrite(targetDir: string): Promise<boolean> {
   return true;
 }
 
-export function printSuccessOutro(
-  projectScope: string,
-  projectName: string,
-  targetDir: string,
-  installed: boolean,
-  hasPostgres: boolean
-): void {
-  const steps = [
-    `cd ${projectName}`,
-    'cp .env.example .env',
-    'docker compose -f infrastructure/docker-compose.yml up -d',
-    ...(hasPostgres ? ['pnpm db:migrate'] : []),
-    `pnpm --filter ${projectScope}/api seed:admin`,
-    ...(installed ? [] : ['pnpm install']),
-    'pnpm dev',
-  ];
+export function printSuccessOutro(options: {
+  structure: ProjectStructure;
+  projectScope: string;
+  projectName: string;
+  targetDir: string;
+  installed: boolean;
+  hasPostgres: boolean;
+}): void {
+  const { structure, projectScope, projectName, targetDir, installed, hasPostgres } = options;
+
+  const steps =
+    structure === 'separate'
+      ? [
+          `cd ${projectName}`,
+          'Copy backend/.env.example -> backend/.env and frontend/.env.example -> frontend/.env',
+          ...(installed ? [] : ['pnpm --dir backend install && pnpm --dir frontend install']),
+          'node infrastructure/compose.mjs up -d',
+          ...(hasPostgres ? ['pnpm --dir backend db:migrate'] : []),
+          'pnpm --dir backend seed:admin',
+          'pnpm --dir backend dev   (and in a second terminal: pnpm --dir frontend dev)',
+        ]
+      : [
+          `cd ${projectName}`,
+          'Copy .env.example -> .env  (e.g., cp .env.example .env)',
+          ...(installed ? [] : ['pnpm install']),
+          'pnpm infra:up',
+          ...(hasPostgres ? ['pnpm db:migrate'] : []),
+          `pnpm --filter ${projectScope}/api seed:admin`,
+          'pnpm dev',
+        ];
 
   outro(
-    `${pc.green('Ready!')} Created ${pc.bold(projectName)} at ${pc.dim(targetDir)}\n\n` +
+    `${pc.green('Ready!')} Created ${pc.bold(projectName)} (${structure}) at ${pc.dim(targetDir)}\n\n` +
       pc.bold('Next steps:\n') +
       steps.map((s) => `  ${pc.cyan(s)}`).join('\n')
   );

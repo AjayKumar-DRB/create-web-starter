@@ -1,7 +1,17 @@
 import crypto from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
-import type { LoginInput, RegisterInput, UserDto } from '{{PROJECT_SCOPE}}/validation';
-import { ConflictError, TooManyRequestsError, UnauthorizedError } from './errors.js';
+import {
+  type LoginInput,
+  type RegisterInput,
+  RegisterSchema,
+  type UserDto,
+} from '{{PROJECT_SCOPE}}/validation';
+import {
+  ConflictError,
+  TooManyRequestsError,
+  UnauthorizedError,
+  ValidationError,
+} from './errors.js';
 import type { CacheStore, RateLimiter, SessionRepository, UserRepository } from './ports.js';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -134,7 +144,15 @@ export class AuthService {
     password: string;
     name: string;
   }): Promise<UserDto> {
-    const existing = await this.users.findByEmail(input.email.toLowerCase());
+    const parsed = RegisterSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ValidationError(
+        parsed.error.issues[0]?.message ?? 'Invalid administrator input',
+        parsed.error.flatten().fieldErrors
+      );
+    }
+
+    const existing = await this.users.findByEmail(parsed.data.email);
     if (existing) {
       return {
         id: existing.id,
@@ -145,15 +163,15 @@ export class AuthService {
       };
     }
 
-    const passwordHash = await hash(input.password, {
+    const passwordHash = await hash(parsed.data.password, {
       memoryCost: 19456,
       timeCost: 2,
       parallelism: 1,
     });
 
     return this.users.create({
-      email: input.email.toLowerCase(),
-      name: input.name,
+      email: parsed.data.email,
+      name: parsed.data.name,
       passwordHash,
       role: 'ADMIN',
     });

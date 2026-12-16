@@ -5,6 +5,13 @@
     "mongoose": "^9.13.4"
   },
   "packageMerges": {
+    "package.json": {
+      "scripts": {
+        "infra:up": "node infrastructure/compose.mjs up -d",
+        "infra:down": "node infrastructure/compose.mjs down",
+        "infra:logs": "node infrastructure/compose.mjs logs -f"
+      }
+    },
     "packages/database/package.json": {
       "dependencies": {
         "mongoose": "catalog:"
@@ -13,16 +20,21 @@
   },
   "envVars": [
     {
+      "key": "MONGODB_PORT",
+      "value": "{{MONGODB_PORT}}",
+      "comment": "Host port mapped to MongoDB container (internal container port stays 27017)"
+    },
+    {
       "key": "MONGODB_URI",
-      "value": "mongodb://localhost:27017/{{PROJECT_NAME}}",
-      "comment": "MongoDB connection URI"
+      "value": "mongodb://localhost:{{MONGODB_PORT}}/{{PROJECT_NAME}}",
+      "comment": "MongoDB host connection URI (inside Docker network use mongodb:27017)"
     }
   ],
   "dockerServices": [
     {
       "serviceName": "mongodb",
       "volumeName": "mongo_data",
-      "yaml": "  mongodb:\n    image: mongo:8\n    restart: unless-stopped\n    ports:\n      - '27017:27017'\n    volumes:\n      - mongo_data:/data/db\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  mongodb:\n    image: mongo:8\n    restart: unless-stopped\n    ports:\n      - '${MONGODB_PORT:-{{MONGODB_PORT}}}:27017'\n    volumes:\n      - mongo_data:/data/db\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

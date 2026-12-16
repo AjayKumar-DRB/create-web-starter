@@ -7,5 +7,8 @@ export default defineConfig({
     dts: true,
     clean: true,
     fixedExtension: false,
+    deps: {
+      neverBundle: [/\/config\/load-env$/, /load-env\.mjs$/],
+    },
   },
 });

@@ -5,5 +5,8 @@
   "type": "module",
   "exports": {
     "./tsconfig.base.json": "./tsconfig.base.json"
+  },
+  "engines": {
+    "node": "^22.21.0 || ^24.10.0 || ^26.0.0"
   }
 }

@@ -1,13 +1,34 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import { ZodError } from 'zod';
+import { type AppEnv, loadEnv, loadWorkspaceEnv } from '{{PROJECT_SCOPE}}/config';
 import { connectAllServices, disconnectAllServices } from '{{PROJECT_SCOPE}}/database';
 import { AppModule } from './app.module.js';
 import { configureNestApp } from './configure-app.js';
 
+function formatStartupEnvError(err: unknown): string {
+  if (err instanceof ZodError) {
+    return err.issues
+      .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)
+      .join('; ');
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 async function bootstrap() {
-  const env = loadEnv();
+  if (process.env.NODE_ENV !== 'test') {
+    loadWorkspaceEnv();
+  }
+
+  let env: AppEnv;
+  try {
+    env = loadEnv();
+  } catch (err) {
+    console.error(`[NestJS API] Invalid environment configuration: ${formatStartupEnvError(err)}`);
+    process.exit(1);
+  }
+
   await connectAllServices();
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule.register());

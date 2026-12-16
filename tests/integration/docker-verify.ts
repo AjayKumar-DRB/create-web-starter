@@ -303,9 +303,47 @@ async function main() {
       ],
       npmRunnerDir
     );
+    await runCmdAsync(
+      'npx',
+      [
+        'create-web-starter',
+        'sep-dual-it',
+        '--structure',
+        'separate',
+        '-b',
+        'nestjs',
+        '-d',
+        'both',
+        '--primary-db',
+        'mongodb',
+        '--postgres-port',
+        String(PG_PORT),
+        '--mongodb-port',
+        String(MONGO_PORT),
+        '--redis',
+        '--redis-port',
+        String(REDIS_PORT),
+        '--no-install',
+      ],
+      npmRunnerDir
+    );
 
     const expDir = path.join(npmRunnerDir, 'exp-pg-it');
     const nestDir = path.join(npmRunnerDir, 'nest-mongo-it');
+    const sepDir = path.join(npmRunnerDir, 'sep-dual-it');
+
+    // Verify compose.mjs refuses to run when .env is missing (no .env.example fallback)
+    for (const dir of [expDir, sepDir]) {
+      const missingRes = spawnSync('node', ['infrastructure/compose.mjs', 'ps'], {
+        cwd: dir,
+        encoding: 'utf8',
+      });
+      assert(missingRes.status !== 0, 'compose.mjs must exit non-zero when .env is missing');
+      assert(
+        missingRes.stderr.includes('Configuration file not found'),
+        'compose.mjs must print actionable missing-.env error'
+      );
+    }
 
     for (const [label, appDir] of [
       ['exp-pg-it', expDir],
@@ -316,6 +354,18 @@ async function main() {
       await runCmdAsync('pnpm', ['build'], appDir);
       await runCmdAsync('vp', ['check'], appDir);
       await runCmdAsync('pnpm', ['test'], appDir);
+    }
+
+    console.log(
+      '[Build] Independent install/build/check/test for Separate structure (sep-dual-it)...'
+    );
+    for (const sub of ['backend', 'frontend'] as const) {
+      const subDir = path.join(sepDir, sub);
+      await runCmdAsync('pnpm', ['install'], subDir);
+      await fs.stat(path.join(subDir, 'pnpm-lock.yaml'));
+      await runCmdAsync('pnpm', ['build'], subDir);
+      await runCmdAsync('vp', ['check'], subDir);
+      await runCmdAsync('pnpm', ['test'], subDir);
     }
 
     console.log('[Playwright] Ensuring Chromium binary...');
@@ -373,6 +423,25 @@ async function main() {
       ADMIN_EMAIL: 'admin-pg@example.com',
       ADMIN_PASSWORD: 'AdminPassword123!',
     });
+
+    // Verify P2021 actionable error when POSTGRES_URL points to an unmigrated database
+    const unmigSeed = spawnSync('pnpm', ['--filter', '@exp-pg-it/api', 'seed:admin'], {
+      cwd: expDir,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+      env: {
+        ...process.env,
+        ...expEnv,
+        POSTGRES_URL: `postgresql://postgres:postgres@127.0.0.1:${PG_PORT}/postgres?schema=public`,
+        ADMIN_EMAIL: 'unmig@example.com',
+        ADMIN_PASSWORD: 'AdminPassword123!',
+      },
+    });
+    assert(unmigSeed.status !== 0, 'Unmigrated Postgres seed:admin must exit non-zero');
+    assert(
+      unmigSeed.stderr.includes('pnpm db:migrate'),
+      'Unmigrated Postgres seed:admin must print actionable pnpm db:migrate hint'
+    );
 
     // 2a. Redis STOPPED at startup -> API starts in degraded mode, auth login returns 503, then auto-recovers
     execSyncChecked('docker', ['stop', 'cws-it-redis']);
@@ -1035,6 +1104,105 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       console.log('PASS [Dual-DB Both Primaries & Failure Isolation]');
     } finally {
       stopProcessTree(bothMongoApi.child);
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Separate Structure Live End-to-End (sep-dual-it: compiled NestJS backend/ + Next.js frontend/)
+    // -----------------------------------------------------------------------
+    console.log('\n[Phase 3.7] Separate Structure Live Integration (backend/ + frontend/)...');
+    execSyncChecked('docker', ['start', 'cws-it-mongo']);
+    await waitFor(async () => {
+      const r = spawnSync(
+        'docker',
+        ['exec', 'cws-it-mongo', 'mongosh', '--quiet', '--eval', 'db.adminCommand({ ping: 1 }).ok'],
+        { encoding: 'utf8' }
+      );
+      return r.status === 0 && r.stdout.includes('1');
+    }, 'MongoDB restarted for Separate integration');
+
+    const sepBackendDir = path.join(sepDir, 'backend');
+    const sepFrontendDir = path.join(sepDir, 'frontend');
+    const sepBackendEnv: Record<string, string> = {
+      NODE_ENV: 'production',
+      API_PORT: '4106',
+      APP_ORIGIN: 'http://127.0.0.1:3106',
+      CORS_ORIGIN: 'http://127.0.0.1:3106',
+      AUTH_DEPLOYMENT_MODE: 'same-origin',
+      TRUST_PROXY: 'false',
+      DATABASE_PRIMARY: 'mongodb',
+      POSTGRES_PORT: String(PG_PORT),
+      POSTGRES_URL: PG_URL,
+      MONGODB_PORT: String(MONGO_PORT),
+      MONGODB_URI: MONGO_URL,
+      REDIS_PORT: String(REDIS_PORT),
+      REDIS_URL,
+      SESSION_SECRET: 'integration-test-session-secret-0123456789',
+    };
+    const sepFrontendEnv: Record<string, string> = {
+      NODE_ENV: 'production',
+      WEB_PORT: '3106',
+      API_INTERNAL_URL: 'http://127.0.0.1:4106',
+      NEXT_PUBLIC_API_BASE: '/api',
+    };
+
+    await runCmdAsync('pnpm', ['seed:admin'], sepBackendDir, {
+      ...sepBackendEnv,
+      ADMIN_EMAIL: 'sep-admin@example.com',
+      ADMIN_PASSWORD: 'AdminPassword123!',
+    });
+
+    const sepApiProc = startBackgroundServer(
+      'node',
+      ['dist/main.js'],
+      sepBackendDir,
+      sepBackendEnv
+    );
+    try {
+      await waitFor(
+        async () => (await fetch('http://127.0.0.1:4106/api/v1/health')).status === 200,
+        'Separate backend compiled dist/main.js healthy'
+      );
+
+      const sepWebProc = startBackgroundServer(
+        'pnpm',
+        ['exec', 'next', 'start', '-p', '3106'],
+        sepFrontendDir,
+        sepFrontendEnv
+      );
+      try {
+        await waitFor(
+          async () => (await fetch('http://127.0.0.1:3106/login')).status === 200,
+          'Separate frontend Next.js SSR ready'
+        );
+
+        const proxyReg = await fetch('http://127.0.0.1:3106/api/v1/auth/register', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'http://127.0.0.1:3106',
+            'Sec-Fetch-Site': 'same-origin',
+          },
+          body: JSON.stringify({
+            email: 'sep-user@example.com',
+            password: 'Password123!',
+            name: 'Separate User',
+          }),
+        });
+        assert(proxyReg.status === 201, `Separate proxy register failed: ${proxyReg.status}`);
+        const sepCookie = extractSetCookies(proxyReg);
+        const proxyMe = await fetch('http://127.0.0.1:3106/api/v1/auth/me', {
+          headers: { Cookie: sepCookie },
+        });
+        assert(
+          proxyMe.status === 200,
+          'Separate frontend /api/v1 proxy to standalone backend failed'
+        );
+        console.log('PASS [Separate Structure Live Backend + Next.js Frontend Proxy]');
+      } finally {
+        stopProcessTree(sepWebProc.child);
+      }
+    } finally {
+      stopProcessTree(sepApiProc.child);
     }
 
     console.log('\nALL LIVE DOCKER, PLAYWRIGHT, PRODUCTION, & TARBALL VERIFICATION SUITES PASSED!');

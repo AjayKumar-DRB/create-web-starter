@@ -1,0 +1,68 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const infraDir = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(infraDir, '..');
+const composePath = path.join(infraDir, 'docker-compose.yml');
+const expectedEnvRel = '{{INFRA_ENV_PATH}}';
+const expectedExampleRel = '{{INFRA_ENV_EXAMPLE_PATH}}';
+const expectedEnvPath = path.resolve(projectRoot, expectedEnvRel);
+
+if (!fs.existsSync(expectedEnvPath)) {
+  console.error(
+    [
+      `Configuration file not found: ${expectedEnvPath}`,
+      '',
+      `Copy ${expectedExampleRel} to ${expectedEnvRel} and configure your environment`,
+      'before starting the infrastructure.',
+    ].join('\n')
+  );
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+const composeArgs =
+  args.length > 0
+    ? [
+        'compose',
+        '--project-directory',
+        projectRoot,
+        '--env-file',
+        expectedEnvPath,
+        '-f',
+        composePath,
+        ...args,
+      ]
+    : [
+        'compose',
+        '--project-directory',
+        projectRoot,
+        '--env-file',
+        expectedEnvPath,
+        '-f',
+        composePath,
+        'ps',
+      ];
+
+const result = spawnSync('docker', composeArgs, {
+  cwd: projectRoot,
+  stdio: 'inherit',
+  shell: false,
+});
+
+if (result.error) {
+  console.error(`Failed to invoke docker compose: ${result.error.message}`);
+  console.error('Ensure Docker Desktop / Docker Engine is installed and running.');
+  process.exit(1);
+}
+
+if (typeof result.status === 'number' && result.status !== 0) {
+  if (args.includes('up')) {
+    console.error(
+      '\nDocker Compose failed to start services. Verify Docker Desktop is running and check for local host port conflicts (POSTGRES_PORT / MONGODB_PORT / REDIS_PORT in your .env).'
+    );
+  }
+  process.exit(result.status);
+}

@@ -1,0 +1,17 @@
+import { defineConfig } from 'prisma/config';
+import { loadWorkspaceEnv } from '{{PROJECT_SCOPE}}/config/load-env';
+
+loadWorkspaceEnv();
+
+const fallbackAuth = 'postgresql://postgres:postgres';
+const fallbackHost = 'localhost:{{POSTGRES_PORT}}';
+const fallbackDb = '{{PROJECT_NAME}}';
+const fallbackUrl = `${fallbackAuth}@${fallbackHost}/${fallbackDb}?schema=public`;
+
+export default defineConfig({
+  schema: 'prisma/schema.prisma',
+  datasource: {
+    // Fallback allows `prisma generate` during CI builds before .env is provisioned
+    url: process.env.POSTGRES_URL ?? fallbackUrl,
+  },
+});

@@ -40,6 +40,7 @@ const CANONICAL_PACKAGE_KEY_ORDER = [
   'devDependencies',
   'peerDependencies',
   'engines',
+  'packageManager',
 ];
 
 function canonicalizePackageKeys(pkg: PackageJsonLike): PackageJsonLike {
@@ -93,6 +94,32 @@ export function mergePackageJson(base: PackageJsonLike, delta: PackageDelta): Pa
   }
 
   return canonicalizeAndSortPackageJson(next);
+}
+
+export function resolveCatalogDependencies(
+  deps: Record<string, string> | undefined,
+  catalog: Record<string, string>,
+  stripScopePrefix?: string
+): Record<string, string> | undefined {
+  if (!deps) return undefined;
+  const resolved: Record<string, string> = {};
+  for (const [name, spec] of Object.entries(deps)) {
+    if (stripScopePrefix && name.startsWith(`${stripScopePrefix}/`)) {
+      continue;
+    }
+    if (spec === 'catalog:' || spec.startsWith('catalog:')) {
+      const concrete = catalog[name];
+      if (!concrete) {
+        throw new Error(`Missing catalog version for dependency "${name}"`);
+      }
+      resolved[name] = concrete;
+    } else if (spec.startsWith('workspace:')) {
+      continue;
+    } else {
+      resolved[name] = spec;
+    }
+  }
+  return sortRecord(resolved);
 }
 
 export function buildWorkspaceYaml(catalog: Record<string, string>): string {

@@ -67,6 +67,47 @@ describe('create-web-starter CLI config and flags', () => {
     expect(badBackend.stderr).toContain('Invalid value for --backend');
     expect(badBackend.stderr).not.toContain('ZodError');
 
+    const badStructure = runCli([
+      'my-app',
+      '--structure',
+      'poly',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+    ]);
+    expect(badStructure.status).toBe(1);
+    expect(badStructure.stderr).toContain('Invalid value for --structure');
+
+    const badPort = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--postgres-port',
+      '70000',
+    ]);
+    expect(badPort.status).toBe(1);
+    expect(badPort.stderr).toContain('Invalid value for --postgres-port');
+    expect(badPort.stderr).not.toContain('ZodError');
+
+    const dupPort = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'both',
+      '--primary-db',
+      'postgres',
+      '--postgres-port',
+      '5432',
+      '--mongodb-port',
+      '5432',
+    ]);
+    expect(dupPort.status).toBe(1);
+    expect(dupPort.stderr).toContain('Duplicate host port 5432');
+
     const missingPrimary = runCli(['my-app', '-b', 'express', '-d', 'both']);
     expect(missingPrimary.status).toBe(1);
     expect(missingPrimary.stderr).toContain('--primary-db');

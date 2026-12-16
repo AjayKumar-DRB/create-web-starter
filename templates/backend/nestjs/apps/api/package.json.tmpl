@@ -7,8 +7,10 @@
   "scripts": {
     "dev": "nest start --watch",
     "build": "nest build",
+    "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vp test --run",
+    "preseed:admin": "vp run --filter {{PROJECT_SCOPE}}/core... build",
     "seed:admin": "tsx src/scripts/seed-admin.ts",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
@@ -17,6 +19,7 @@
     "{{PROJECT_SCOPE}}/core": "workspace:*",
     "{{PROJECT_SCOPE}}/database": "workspace:*",
     "{{PROJECT_SCOPE}}/validation": "workspace:*",
+    "@clack/prompts": "catalog:",
     "@nestjs/common": "catalog:",
     "@nestjs/core": "catalog:",
     "@nestjs/platform-express": "catalog:",
