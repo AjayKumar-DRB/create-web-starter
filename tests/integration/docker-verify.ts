@@ -29,6 +29,10 @@ function execSyncChecked(cmd: string, args: string[], cwd?: string): string {
   return res.stdout.trim();
 }
 
+function runPnpmCiInstall(cwd: string): Promise<string> {
+  return runCmdAsync('pnpm', ['--config.ignore-scripts=false', 'install'], cwd, { CI: 'true' });
+}
+
 function runCmdAsync(
   command: string,
   args: string[],
@@ -355,7 +359,7 @@ async function main() {
       ['nest-mongo-it', nestDir],
     ] as const) {
       console.log(`[Build] Installing, building, raw vp check, and test for ${label}...`);
-      await runCmdAsync('pnpm', ['install'], appDir);
+      await runPnpmCiInstall(appDir);
       await runCmdAsync('pnpm', ['build'], appDir);
       await runCmdAsync('vp', ['check'], appDir);
       await runCmdAsync('pnpm', ['test'], appDir);
@@ -366,7 +370,7 @@ async function main() {
     );
     for (const sub of ['backend', 'frontend'] as const) {
       const subDir = path.join(sepDir, sub);
-      await runCmdAsync('pnpm', ['install'], subDir);
+      await runPnpmCiInstall(subDir);
       await fs.stat(path.join(subDir, 'pnpm-lock.yaml'));
       await runCmdAsync('pnpm', ['build'], subDir);
       await runCmdAsync('vp', ['check'], subDir);
@@ -929,7 +933,7 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       templatesRoot,
       targetDir: bothPgDir,
     });
-    await runCmdAsync('pnpm', ['install'], bothPgDir);
+    await runPnpmCiInstall(bothPgDir);
     await runCmdAsync('pnpm', ['--filter', '@exp-both-pg-iso/validation', 'build'], bothPgDir);
     await runCmdAsync('pnpm', ['--filter', '@exp-both-pg-iso/config', 'build'], bothPgDir);
     await runCmdAsync('pnpm', ['--filter', '@exp-both-pg-iso/database', 'build'], bothPgDir);
@@ -1037,7 +1041,7 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       templatesRoot,
       targetDir: bothMongoDir,
     });
-    await runCmdAsync('pnpm', ['install'], bothMongoDir);
+    await runPnpmCiInstall(bothMongoDir);
     await runCmdAsync(
       'pnpm',
       ['--filter', '@nest-both-mongo-iso/validation', 'build'],

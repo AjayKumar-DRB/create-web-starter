@@ -3,7 +3,9 @@ import type { EnvEntry, GeneratorConfig } from '@web-starter/schemas';
 import { buildEnvExample } from './mergers/env.js';
 import {
   type PackageJsonLike,
+  buildStandaloneAllowBuildsYaml,
   canonicalizeAndSortPackageJson,
+  resolveAllowedBuildPackages,
   resolveCatalogDependencies,
 } from './mergers/package-json.js';
 import { rewriteModuleSpecifiers } from './specifier-rewriter.js';
@@ -388,6 +390,10 @@ export function transformToSeparateStructure(params: {
   out.set('frontend/.node-version', rootNodeVersion);
   out.set('frontend/.npmrc', rootNpmrc);
   out.set(
+    'frontend/pnpm-workspace.yaml',
+    buildStandaloneAllowBuildsYaml(resolveAllowedBuildPackages(config, 'frontend'))
+  );
+  out.set(
     'frontend/.env.example',
     buildEnvExample(envEntries.filter((entry) => FRONTEND_ENV_KEYS.has(entry.key)))
   );
@@ -427,6 +433,10 @@ export function transformToSeparateStructure(params: {
   if (rootGitignore !== undefined) out.set('backend/.gitignore', rootGitignore);
   out.set('backend/.node-version', rootNodeVersion);
   out.set('backend/.npmrc', rootNpmrc);
+  out.set(
+    'backend/pnpm-workspace.yaml',
+    buildStandaloneAllowBuildsYaml(resolveAllowedBuildPackages(config, 'backend'))
+  );
   out.set(
     'backend/.env.example',
     buildEnvExample(

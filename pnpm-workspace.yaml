@@ -60,3 +60,6 @@ catalog:
 
 minimumReleaseAgeExclude:
   - tsx@4.23.16
+
+allowBuilds:
+  esbuild: true

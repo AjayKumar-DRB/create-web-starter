@@ -7,9 +7,12 @@ import {
   buildDockerCompose,
   buildEnvExample,
   buildGeneratedReadme,
+  buildStandaloneAllowBuildsYaml,
+  buildWorkspaceYaml,
   generateProject,
   mergePackageJson,
   normalizeOutputRelPath,
+  resolveAllowedBuildPackages,
   resolveCatalogDependencies,
   rewriteModuleSpecifiers,
 } from './index.js';
@@ -143,5 +146,89 @@ describe('generator-core utilities', () => {
     expect(readme).toContain('POSTGRES_PORT=5434');
     expect(readme).toContain('REDIS_PORT=6380');
     expect(readme).toContain('pnpm --dir backend seed:admin');
+  });
+
+  it('generates minimal allowBuilds YAML for monorepo and standalone separate workspaces', async () => {
+    const pgCfg = resolveGeneratorConfig({
+      projectName: 'pg-ws-app',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'postgres',
+    });
+    const mongoCfg = resolveGeneratorConfig({
+      projectName: 'mongo-ws-app',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'mongodb',
+    });
+
+    const monoPgYaml = buildWorkspaceYaml(
+      { zod: '^4.6.7' },
+      resolveAllowedBuildPackages(pgCfg, 'monorepo')
+    );
+    expect(monoPgYaml).toContain("packages:\n  - 'apps/*'\n  - 'packages/*'");
+    expect(monoPgYaml).toContain(
+      "allowBuilds:\n  '@prisma/engines': true\n  esbuild: true\n  prisma: true\n"
+    );
+
+    const monoMongoYaml = buildWorkspaceYaml(
+      { zod: '^4.6.7' },
+      resolveAllowedBuildPackages(mongoCfg, 'monorepo')
+    );
+    expect(monoMongoYaml).toContain('allowBuilds:\n  esbuild: true\n');
+    expect(monoMongoYaml).not.toContain('prisma');
+
+    const feStandaloneYaml = buildStandaloneAllowBuildsYaml(
+      resolveAllowedBuildPackages(pgCfg, 'frontend')
+    );
+    expect(feStandaloneYaml).toBe('allowBuilds:\n  esbuild: true\n');
+    expect(feStandaloneYaml).not.toContain('packages:');
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-allowbuilds-'));
+    tempDirs.push(tmp);
+    const templatesRoot = path.resolve(import.meta.dirname, '../../../templates');
+
+    const sepPgOut = path.join(tmp, 'sep-pg-out');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'sep-pg-app',
+        structure: 'separate',
+        backend: 'nestjs',
+        database: 'postgres',
+      }),
+      templatesRoot,
+      targetDir: sepPgOut,
+    });
+    await expect(fs.stat(path.join(sepPgOut, 'pnpm-workspace.yaml'))).rejects.toThrow();
+
+    const sepFeYaml = await fs.readFile(
+      path.join(sepPgOut, 'frontend/pnpm-workspace.yaml'),
+      'utf8'
+    );
+    const sepBeYaml = await fs.readFile(path.join(sepPgOut, 'backend/pnpm-workspace.yaml'), 'utf8');
+    expect(sepFeYaml).toBe('allowBuilds:\n  esbuild: true\n');
+    expect(sepBeYaml).toBe(
+      "allowBuilds:\n  '@prisma/engines': true\n  esbuild: true\n  prisma: true\n"
+    );
+    expect(sepFeYaml).not.toContain('packages:');
+    expect(sepBeYaml).not.toContain('packages:');
+
+    const sepMongoOut = path.join(tmp, 'sep-mongo-out');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'sep-mongo-app',
+        structure: 'separate',
+        backend: 'express',
+        database: 'mongodb',
+      }),
+      templatesRoot,
+      targetDir: sepMongoOut,
+    });
+    await expect(fs.stat(path.join(sepMongoOut, 'pnpm-workspace.yaml'))).rejects.toThrow();
+    const sepMongoBeYaml = await fs.readFile(
+      path.join(sepMongoOut, 'backend/pnpm-workspace.yaml'),
+      'utf8'
+    );
+    expect(sepMongoBeYaml).toBe('allowBuilds:\n  esbuild: true\n');
   });
 });

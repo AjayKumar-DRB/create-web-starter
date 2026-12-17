@@ -14,6 +14,7 @@ import {
   buildWorkspaceYaml,
   canonicalizeAndSortPackageJson,
   mergePackageJson,
+  resolveAllowedBuildPackages,
   type PackageJsonLike,
 } from './mergers/package-json.js';
 import { buildGeneratedReadme } from './mergers/readme.js';
@@ -379,7 +380,10 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
 
   // Synthesize root workspace catalog, .env.example, docker-compose.yml, README, and database/core wiring
   if (Object.keys(catalog).length > 0) {
-    fileBuffer.set('pnpm-workspace.yaml', buildWorkspaceYaml(catalog));
+    fileBuffer.set(
+      'pnpm-workspace.yaml',
+      buildWorkspaceYaml(catalog, resolveAllowedBuildPackages(config, 'monorepo'))
+    );
   }
   if (envEntries.length > 0) {
     fileBuffer.set('.env.example', buildEnvExample(envEntries));

@@ -4,8 +4,11 @@ export { loadLayerManifest, resolveLayerIds } from './manifest.js';
 export { buildDockerCompose } from './mergers/docker.js';
 export { buildEnvExample } from './mergers/env.js';
 export {
+  buildAllowBuildsLines,
+  buildStandaloneAllowBuildsYaml,
   buildWorkspaceYaml,
   mergePackageJson,
+  resolveAllowedBuildPackages,
   resolveCatalogDependencies,
 } from './mergers/package-json.js';
 export { buildGeneratedReadme } from './mergers/readme.js';
