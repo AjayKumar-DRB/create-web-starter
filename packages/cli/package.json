@@ -36,8 +36,6 @@
   "type": "module",
   "scripts": {
     "build": "vp pack",
-    "prepack": "node scripts/prepare-pack.mjs pre",
-    "postpack": "node scripts/prepare-pack.mjs post",
     "prepublishOnly": "node scripts/prepare-pack.mjs guard",
     "stage:npm": "node scripts/prepare-pack.mjs stage",
     "publish:npm": "node scripts/prepare-pack.mjs stage && npm publish .npm-publish --access public",

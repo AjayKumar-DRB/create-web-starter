@@ -14,6 +14,7 @@ import {
   buildWorkspaceYaml,
   canonicalizeAndSortPackageJson,
   mergePackageJson,
+  resolveAllowedBuildPackages,
   type PackageJsonLike,
 } from './mergers/package-json.js';
 import { buildGeneratedReadme } from './mergers/readme.js';
@@ -159,7 +160,10 @@ function synthesizeCoreWiring(config: GeneratorConfig): string {
     `} from './ports.js';`,
     ...(config.redis
       ? [
-          `import { loadEnv } from '${config.projectScope}/config';`,
+          ...formatImportStatement(
+            ['isEffectiveProductionRuntime', 'loadEnv'],
+            `${config.projectScope}/config`
+          ),
           `import { ServiceUnavailableError } from './errors.js';`,
           `import { InMemoryRateLimiter } from './fallback.js';`,
         ]
@@ -192,7 +196,7 @@ function synthesizeCoreWiring(config: GeneratorConfig): string {
     lines.push('  const redis = getRedisClient();');
     lines.push('  const cache = new RedisCacheStore(redis);');
     lines.push('  const redisRateLimiter = new RedisRateLimiter(redis, {');
-    lines.push('    nodeEnv: env.NODE_ENV,');
+    lines.push("    nodeEnv: isEffectiveProductionRuntime(env) ? 'production' : env.NODE_ENV,");
     lines.push('    fallbackLimiter: new InMemoryRateLimiter(),');
     lines.push('  });');
     lines.push('  const rateLimiter: RateLimiter = {');
@@ -376,7 +380,10 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
 
   // Synthesize root workspace catalog, .env.example, docker-compose.yml, README, and database/core wiring
   if (Object.keys(catalog).length > 0) {
-    fileBuffer.set('pnpm-workspace.yaml', buildWorkspaceYaml(catalog));
+    fileBuffer.set(
+      'pnpm-workspace.yaml',
+      buildWorkspaceYaml(catalog, resolveAllowedBuildPackages(config, 'monorepo'))
+    );
   }
   if (envEntries.length > 0) {
     fileBuffer.set('.env.example', buildEnvExample(envEntries));

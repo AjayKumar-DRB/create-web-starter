@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import 'reflect-metadata';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -14,6 +15,7 @@ import {
   InMemoryRateLimiter,
   NoopCacheStore,
   type RuntimeContainer,
+  TRUSTED_PROXY_SECRET_HEADER,
   type StoredSession,
   type StoredUser,
 } from '{{PROJECT_SCOPE}}/core';
@@ -23,6 +25,8 @@ import { configureNestApp } from '../src/configure-app.js';
 
 function createInMemoryContainer(): RuntimeContainer & {
   expireAllSessions(): void;
+  setUserRoleInStore(userId: string, role: UserRole): void;
+  deleteUserInStore(userId: string): void;
 } {
   const users = new Map<string, StoredUser>();
   const sessions = new Map<string, StoredSession>();
@@ -35,6 +39,15 @@ function createInMemoryContainer(): RuntimeContainer & {
       for (const s of sessions.values()) {
         s.expiresAt = past;
       }
+    },
+    setUserRoleInStore(userId: string, role: UserRole) {
+      const existing = users.get(userId);
+      if (existing) {
+        users.set(userId, { ...existing, role });
+      }
+    },
+    deleteUserInStore(userId: string) {
+      users.delete(userId);
     },
     userRepo: {
       async findByEmail(email) {
@@ -127,7 +140,11 @@ function extractCsrfToken(body: unknown): string {
   return '';
 }
 
-async function runNestProxyProbe(trustProxyRaw: string) {
+async function runNestProxyProbe(
+  trustProxyRaw: string,
+  extraEnv: Record<string, string | undefined> = {},
+  extraHeaders: Record<string, string> = {}
+) {
   const seenKeys: string[] = [];
   const base = createInMemoryContainer();
   const baseLimiter = new InMemoryRateLimiter();
@@ -140,7 +157,7 @@ async function runNestProxyProbe(trustProxyRaw: string) {
       },
     },
   };
-  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw });
+  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw, ...extraEnv });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.register(container, env)],
   }).compile();
@@ -152,25 +169,37 @@ async function runNestProxyProbe(trustProxyRaw: string) {
   const httpServer = nestApp.getHttpAdapter().getInstance() as { get(k: string): unknown };
   const trustProxySetting = httpServer.get('trust proxy');
   try {
-    await request(url)
+    const req = request(url)
       .post('/api/v1/auth/login')
-      .set('X-Forwarded-For', '192.0.2.5, 198.51.100.1, 203.0.113.10')
-      .send({ email: 'nobody@example.com', password: 'WrongPassword123!' });
-    return { trustProxySetting, key: seenKeys[0] ?? '' };
+      .set('X-Forwarded-For', '192.0.2.5, 198.51.100.1, 203.0.113.10');
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      req.set(k, v);
+    }
+    await req.send({ email: 'nobody@example.com', password: 'WrongPassword123!' });
+    return { trustProxySetting, env, keys: seenKeys };
   } finally {
     await nestApp.close();
   }
+}
+
+function expectedRateLimitHmac(secret: string, identifier: string): string {
+  const derivedKey = crypto
+    .createHmac('sha256', secret)
+    .update('web-starter:rate-limit:v1')
+    .digest();
+  return crypto.createHmac('sha256', derivedKey).update(identifier).digest('hex');
 }
 
 describe('NestJS API Auth & Theme Contract', () => {
   let appUrl: string;
   let closeApp: () => Promise<void>;
   let seedAdmin: (input: { email: string; password: string; name: string }) => Promise<UserDto>;
+  let containerRef: ReturnType<typeof createInMemoryContainer>;
 
   beforeAll(async () => {
-    const container = createInMemoryContainer();
+    containerRef = createInMemoryContainer();
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.register(container)],
+      imports: [AppModule.register(containerRef)],
     }).compile();
 
     const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
@@ -187,13 +216,14 @@ describe('NestJS API Auth & Theme Contract', () => {
     await closeApp();
   });
 
-  it('matches Express auth, RBAC, theme, and logout contract identically', async () => {
+  it('matches Express auth, RBAC, same-origin CSRF, DB authority, and logout contract', async () => {
     const reg = await request(appUrl)
       .post('/api/v1/auth/register')
       .send({ email: 'user@example.com', password: 'Password123!', name: 'Test User' });
     expect(reg.status).toBe(201);
     expect(reg.body.data.user.role).toBe('USER');
     const userCookie = reg.headers['set-cookie'];
+    const userCsrf = extractCsrfToken(reg.body);
 
     const me = await request(appUrl).get('/api/v1/auth/me').set('Cookie', userCookie);
     expect(me.status).toBe(200);
@@ -201,10 +231,11 @@ describe('NestJS API Auth & Theme Contract', () => {
     const forbidden = await request(appUrl)
       .patch('/api/v1/theme')
       .set('Cookie', userCookie)
+      .set('X-CSRF-Token', userCsrf)
       .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#111111' } });
     expect(forbidden.status).toBe(403);
 
-    await seedAdmin({
+    const admin = await seedAdmin({
       email: 'admin@example.com',
       password: 'AdminPassword123!',
       name: 'Admin User',
@@ -214,18 +245,60 @@ describe('NestJS API Auth & Theme Contract', () => {
       .send({ email: 'admin@example.com', password: 'AdminPassword123!' });
     expect(adminLogin.status).toBe(200);
     const adminCookie = adminLogin.headers['set-cookie'];
+    const adminCsrf = extractCsrfToken(adminLogin.body);
+
+    const missingSameOriginCsrf = await request(appUrl)
+      .patch('/api/v1/theme')
+      .set('Cookie', adminCookie)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#2563eb' } });
+    expect(missingSameOriginCsrf.status).toBe(403);
 
     const patchTheme = await request(appUrl)
       .patch('/api/v1/theme')
       .set('Cookie', adminCookie)
+      .set('X-CSRF-Token', adminCsrf)
       .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#2563eb' } });
     expect(patchTheme.status).toBe(200);
     expect(patchTheme.body.data.light.primary).toBe('#2563eb');
 
-    const logout = await request(appUrl).post('/api/v1/auth/logout').set('Cookie', userCookie);
+    containerRef.setUserRoleInStore(admin.id, 'USER');
+    const demotedPatch = await request(appUrl)
+      .patch('/api/v1/theme')
+      .set('Cookie', adminCookie)
+      .set('X-CSRF-Token', adminCsrf)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#111111' } });
+    expect(demotedPatch.status).toBe(403);
+
+    containerRef.deleteUserInStore(admin.id);
+    const deletedMe = await request(appUrl).get('/api/v1/auth/me').set('Cookie', adminCookie);
+    expect(deletedMe.status).toBe(401);
+
+    const logoutNoCsrf = await request(appUrl)
+      .post('/api/v1/auth/logout')
+      .set('Cookie', userCookie);
+    expect(logoutNoCsrf.status).toBe(403);
+
+    const logout = await request(appUrl)
+      .post('/api/v1/auth/logout')
+      .set('Cookie', userCookie)
+      .set('X-CSRF-Token', userCsrf);
     expect(logout.status).toBe(200);
     const meAfter = await request(appUrl).get('/api/v1/auth/me').set('Cookie', userCookie);
     expect(meAfter.status).toBe(401);
+  });
+
+  it('sets security headers, no-store, opt-in HSTS, and returns 400 on malformed JSON', async () => {
+    const badJson = await request(appUrl)
+      .post('/api/v1/auth/login')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(badJson.status).toBe(400);
+    expect(badJson.body.error.code).toBe('VALIDATION_ERROR');
+    expect(badJson.headers['x-powered-by']).toBeUndefined();
+    expect(badJson.headers['x-content-type-options']).toBe('nosniff');
+    expect(badJson.headers['x-frame-options']).toBe('DENY');
+    expect(badJson.headers['cache-control']).toContain('no-store');
+    expect(badJson.headers['strict-transport-security']).toBeUndefined();
   });
 
   it('enforces logout CSRF rules across all 6 session states in cross-origin mode', async () => {
@@ -308,20 +381,37 @@ describe('NestJS API Auth & Theme Contract', () => {
     }
   });
 
-  it('respects TRUST_PROXY hop configuration identically to Express', async () => {
+  it('uses keyed HMAC identifiers and enforces TRUST_PROXY hops + secrets identically to Express', async () => {
     const disabled = await runNestProxyProbe('false');
     expect(disabled.trustProxySetting).toBe(false);
-    expect(disabled.key).not.toContain('203.0.113.10');
+    expect(disabled.keys[0]).toBe(
+      `auth:login:acct:${expectedRateLimitHmac(disabled.env.SESSION_SECRET, 'nobody@example.com')}`
+    );
+    expect(disabled.keys.join(',')).not.toContain('203.0.113.10');
+    expect(disabled.keys.join(',')).not.toContain('nobody@example.com');
 
     const oneHop = await runNestProxyProbe('1');
     expect(oneHop.trustProxySetting).toBe(1);
-    expect(oneHop.key).toContain('203.0.113.10');
-    expect(oneHop.key).not.toContain('192.0.2.5');
+    expect(oneHop.keys[0]).toBe(
+      `auth:login:ip:${expectedRateLimitHmac(oneHop.env.SESSION_SECRET, '203.0.113.10')}`
+    );
+    expect(oneHop.keys[1]).toBe(
+      `auth:login:pair:${expectedRateLimitHmac(oneHop.env.SESSION_SECRET, '203.0.113.10:nobody@example.com')}`
+    );
 
     const twoHops = await runNestProxyProbe('2');
     expect(twoHops.trustProxySetting).toBe(2);
-    expect(twoHops.key).toContain('198.51.100.1');
-    expect(twoHops.key).not.toContain('192.0.2.5');
+    expect(twoHops.keys[0]).toBe(
+      `auth:login:ip:${expectedRateLimitHmac(twoHops.env.SESSION_SECRET, '198.51.100.1')}`
+    );
+
+    const proxySecret = '0123456789abcdef0123456789abcdef';
+    const spoofedWithSecret = await runNestProxyProbe(
+      '1',
+      { TRUSTED_PROXY_SECRET: proxySecret },
+      { [TRUSTED_PROXY_SECRET_HEADER]: 'wrong-secret' }
+    );
+    expect(spoofedWithSecret.keys[0]).toMatch(/^auth:login:acct:/);
   });
 
   it('hides detailed health checks when unauthenticated and isolates secondary DB outages to 503', async () => {

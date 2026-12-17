@@ -1,6 +1,14 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
 import { apiRequest, setClientCsrfToken } from '@/services/api-client';
 
@@ -17,45 +25,70 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserDto | null>(null);
   const [loading, setLoading] = useState(true);
+  // Prevents stale initial /auth/me hydration responses from overwriting newer login/register state
+  const authEpochRef = useRef(0);
 
   const setSession = useCallback((nextUser: UserDto | null, csrfToken?: string | null) => {
+    authEpochRef.current += 1;
     setUser(nextUser);
     if (csrfToken !== undefined) {
       setClientCsrfToken(csrfToken);
     }
+    setLoading(false);
   }, []);
 
   const refresh = useCallback(async () => {
+    const requestEpoch = ++authEpochRef.current;
     try {
       const data = await apiRequest<{ user: UserDto; csrfToken: string }>('/auth/me');
-      setSession(data.user, data.csrfToken);
+      if (authEpochRef.current === requestEpoch) {
+        setUser(data.user);
+        setClientCsrfToken(data.csrfToken);
+      }
     } catch {
-      setSession(null, null);
+      if (authEpochRef.current === requestEpoch) {
+        setUser(null);
+        setClientCsrfToken(null);
+      }
     } finally {
-      setLoading(false);
+      if (authEpochRef.current === requestEpoch) {
+        setLoading(false);
+      }
     }
-  }, [setSession]);
+  }, []);
 
   useEffect(() => {
     let active = true;
+    const requestEpoch = ++authEpochRef.current;
     void apiRequest<{ user: UserDto; csrfToken: string }>('/auth/me')
       .then((data) => {
-        if (active) setSession(data.user, data.csrfToken);
+        if (active && authEpochRef.current === requestEpoch) {
+          setUser(data.user);
+          setClientCsrfToken(data.csrfToken);
+        }
       })
       .catch(() => {
-        if (active) setSession(null, null);
+        if (active && authEpochRef.current === requestEpoch) {
+          setUser(null);
+          setClientCsrfToken(null);
+        }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && authEpochRef.current === requestEpoch) {
+          setLoading(false);
+        }
       });
     return () => {
       active = false;
     };
-  }, [setSession]);
+  }, []);
 
   const logout = useCallback(async () => {
-    await apiRequest('/auth/logout', { method: 'POST' });
-    setSession(null, null);
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } finally {
+      setSession(null, null);
+    }
   }, [setSession]);
 
   return (

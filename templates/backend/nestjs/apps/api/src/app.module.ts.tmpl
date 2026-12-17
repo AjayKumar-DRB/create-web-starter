@@ -33,9 +33,11 @@ export class AppModule {
         },
         {
           provide: TOKENS.AUTH_SERVICE,
-          inject: [TOKENS.CONTAINER],
-          useFactory: (c: RuntimeContainer) =>
-            new AuthService(c.userRepo, c.sessionRepo, c.cache, c.rateLimiter),
+          inject: [TOKENS.CONTAINER, TOKENS.APP_ENV],
+          useFactory: (c: RuntimeContainer, env: AppEnv) =>
+            new AuthService(c.userRepo, c.sessionRepo, c.rateLimiter, {
+              rateLimitSecret: env.RATE_LIMIT_HMAC_SECRET ?? env.SESSION_SECRET,
+            }),
         },
         {
           provide: TOKENS.THEME_SERVICE,

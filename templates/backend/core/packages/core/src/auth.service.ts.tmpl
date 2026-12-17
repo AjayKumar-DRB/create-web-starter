@@ -12,50 +12,112 @@ import {
   UnauthorizedError,
   ValidationError,
 } from './errors.js';
-import type { CacheStore, RateLimiter, SessionRepository, UserRepository } from './ports.js';
+import type { RateLimiter, SessionRepository, UserRepository } from './ports.js';
+import { isLoopbackAddress } from './security.js';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
-const SESSION_CACHE_TTL_SECONDS = 300; // 5 minutes read-through cache when Redis is enabled
+const ARGON2_OPTIONS = {
+  memoryCost: 19456,
+  timeCost: 2,
+  parallelism: 1,
+} as const;
+
+export interface AuthServiceOptions {
+  rateLimitSecret?: string;
+}
+
+export interface AuthRequestMeta {
+  ipAddress?: string;
+  trustedClientIp?: boolean;
+  userAgent?: string;
+}
 
 export function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
 export class AuthService {
+  private readonly rateLimitHmacKey: Buffer;
+  private dummyHashPromise: Promise<string> | null = null;
+
   constructor(
     private readonly users: UserRepository,
     private readonly sessions: SessionRepository,
-    private readonly cache: CacheStore,
-    private readonly rateLimiter: RateLimiter
-  ) {}
+    private readonly rateLimiter: RateLimiter,
+    options: AuthServiceOptions = {}
+  ) {
+    const baseSecret = options.rateLimitSecret?.trim();
+    if (!baseSecret && process.env.NODE_ENV !== 'test') {
+      throw new Error('AuthService requires a non-empty rateLimitSecret outside tests');
+    }
+    // Domain-separated HMAC key prevents exposing raw email addresses or IPs in rate-limit stores
+    this.rateLimitHmacKey = crypto
+      .createHmac('sha256', baseSecret || 'test-only-rate-limit-hmac-secret')
+      .update('web-starter:rate-limit:v1')
+      .digest();
+  }
+
+  private hashRateLimitId(value: string): string {
+    return crypto.createHmac('sha256', this.rateLimitHmacKey).update(value).digest('hex');
+  }
+
+  private resolveTrustedIp(meta: AuthRequestMeta): string | null {
+    if (meta.trustedClientIp === false) {
+      return null;
+    }
+    const candidate = meta.ipAddress?.trim();
+    if (!candidate || isLoopbackAddress(candidate)) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private getDummyPasswordHash(): Promise<string> {
+    if (!this.dummyHashPromise) {
+      this.dummyHashPromise = hash('dummy-timing-equalization-password', ARGON2_OPTIONS);
+    }
+    return this.dummyHashPromise;
+  }
 
   async register(
     input: RegisterInput,
-    meta: { ipAddress?: string; userAgent?: string } = {}
+    meta: AuthRequestMeta = {}
   ): Promise<{ user: UserDto; rawToken: string; csrfToken: string; expiresAt: Date }> {
-    const limitCheck = await this.rateLimiter.consume(
-      `auth:register:${meta.ipAddress ?? 'unknown'}`,
-      10,
-      60
-    );
-    if (!limitCheck.allowed) {
-      throw new TooManyRequestsError('Too many registration attempts');
+    const normalizedEmail = input.email.toLowerCase();
+    const trustedIp = this.resolveTrustedIp(meta);
+
+    if (trustedIp) {
+      const ipLimit = await this.rateLimiter.consume(
+        `auth:register:ip:${this.hashRateLimitId(trustedIp)}`,
+        10,
+        60
+      );
+      if (!ipLimit.allowed) {
+        throw new TooManyRequestsError('Too many registration attempts');
+      }
+    } else {
+      // Without a trusted edge ingress, avoid collapsing all users onto one loopback bucket;
+      // enforce account-scoped throttling instead.
+      const acctLimit = await this.rateLimiter.consume(
+        `auth:register:acct:${this.hashRateLimitId(normalizedEmail)}`,
+        5,
+        60
+      );
+      if (!acctLimit.allowed) {
+        throw new TooManyRequestsError('Too many registration attempts');
+      }
     }
 
-    const existing = await this.users.findByEmail(input.email);
+    const existing = await this.users.findByEmail(normalizedEmail);
     if (existing) {
       throw new ConflictError('An account with that email already exists');
     }
 
-    const passwordHash = await hash(input.password, {
-      memoryCost: 19456,
-      timeCost: 2,
-      parallelism: 1,
-    });
+    const passwordHash = await hash(input.password, ARGON2_OPTIONS);
 
     // Public registration strictly assigns USER role
     const user = await this.users.create({
-      email: input.email,
+      email: normalizedEmail,
       name: input.name,
       passwordHash,
       role: 'USER',
@@ -67,19 +129,44 @@ export class AuthService {
 
   async login(
     input: LoginInput,
-    meta: { ipAddress?: string; userAgent?: string } = {}
+    meta: AuthRequestMeta = {}
   ): Promise<{ user: UserDto; rawToken: string; csrfToken: string; expiresAt: Date }> {
-    const limitCheck = await this.rateLimiter.consume(
-      `auth:login:${meta.ipAddress ?? 'unknown'}:${input.email}`,
-      10,
-      60
-    );
-    if (!limitCheck.allowed) {
-      throw new TooManyRequestsError('Too many login attempts');
+    const normalizedEmail = input.email.toLowerCase();
+    const trustedIp = this.resolveTrustedIp(meta);
+
+    if (trustedIp) {
+      const ipSprayLimit = await this.rateLimiter.consume(
+        `auth:login:ip:${this.hashRateLimitId(trustedIp)}`,
+        30,
+        60
+      );
+      if (!ipSprayLimit.allowed) {
+        throw new TooManyRequestsError('Too many login attempts');
+      }
+
+      const pairLimit = await this.rateLimiter.consume(
+        `auth:login:pair:${this.hashRateLimitId(`${trustedIp}:${normalizedEmail}`)}`,
+        10,
+        60
+      );
+      if (!pairLimit.allowed) {
+        throw new TooManyRequestsError('Too many login attempts');
+      }
+    } else {
+      const acctLimit = await this.rateLimiter.consume(
+        `auth:login:acct:${this.hashRateLimitId(normalizedEmail)}`,
+        10,
+        60
+      );
+      if (!acctLimit.allowed) {
+        throw new TooManyRequestsError('Too many login attempts');
+      }
     }
 
-    const stored = await this.users.findByEmail(input.email);
+    const stored = await this.users.findByEmail(normalizedEmail);
     if (!stored) {
+      const dummyHash = await this.getDummyPasswordHash();
+      await verify(dummyHash, input.password).catch(() => false);
       throw new UnauthorizedError('Invalid email or password');
     }
 
@@ -106,28 +193,11 @@ export class AuthService {
     }
 
     const tokenHash = hashToken(rawToken);
-    const cacheKey = `session:${tokenHash}`;
-    const cached = await this.cache.get<{ user: UserDto; csrfToken: string; expiresAt: string }>(
-      cacheKey
-    );
-    if (cached && new Date(cached.expiresAt) > new Date()) {
-      return { user: cached.user, csrfToken: cached.csrfToken };
-    }
-
+    // Primary database is always authoritative for session revocation, expiry, current role, and user existence.
     const found = await this.sessions.findValidByTokenHash(tokenHash);
     if (!found) {
       throw new UnauthorizedError('Invalid or expired session');
     }
-
-    await this.cache.set(
-      cacheKey,
-      {
-        user: found.user,
-        csrfToken: found.session.csrfToken,
-        expiresAt: found.session.expiresAt.toISOString(),
-      },
-      SESSION_CACHE_TTL_SECONDS
-    );
 
     return { user: found.user, csrfToken: found.session.csrfToken };
   }
@@ -136,7 +206,6 @@ export class AuthService {
     if (!rawToken) return;
     const tokenHash = hashToken(rawToken);
     await this.sessions.revokeByTokenHash(tokenHash);
-    await this.cache.del(`session:${tokenHash}`);
   }
 
   async createSeedAdmin(input: {
@@ -163,11 +232,7 @@ export class AuthService {
       };
     }
 
-    const passwordHash = await hash(parsed.data.password, {
-      memoryCost: 19456,
-      timeCost: 2,
-      parallelism: 1,
-    });
+    const passwordHash = await hash(parsed.data.password, ARGON2_OPTIONS);
 
     return this.users.create({
       email: parsed.data.email,
@@ -179,7 +244,7 @@ export class AuthService {
 
   private async issueSession(
     userId: string,
-    meta: { ipAddress?: string; userAgent?: string }
+    meta: AuthRequestMeta
   ): Promise<{ rawToken: string; csrfToken: string; expiresAt: Date }> {
     const rawToken = crypto.randomBytes(32).toString('base64url');
     const csrfToken = crypto.randomBytes(32).toString('hex');
@@ -191,7 +256,7 @@ export class AuthService {
       tokenHash,
       csrfToken,
       expiresAt,
-      ipAddress: meta.ipAddress,
+      ipAddress: this.resolveTrustedIp(meta) ?? undefined,
       userAgent: meta.userAgent,
     });
 

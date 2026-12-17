@@ -20,7 +20,7 @@ export interface AuthenticatedRequest extends Request {
 }
 
 export function createOriginAndCsrfMiddleware(env: AppEnv) {
-  return (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+  return (req: Request, _res: Response, next: NextFunction) => {
     validateMutationOriginAndFetchMetadata(env, {
       method: req.method,
       secFetchSite: req.get('sec-fetch-site'),
@@ -28,20 +28,11 @@ export function createOriginAndCsrfMiddleware(env: AppEnv) {
       referer: req.get('referer'),
     });
 
-    const method = req.method.toUpperCase();
-    if (
-      env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
-      !['GET', 'HEAD', 'OPTIONS'].includes(method) &&
-      req.auth
-    ) {
-      verifyCsrfTokenConstantTime(req.auth.csrfToken, req.get(CSRF_HEADER_NAME));
-    }
-
     next();
   };
 }
 
-export function createRequireAuth(authService: AuthService, env: AppEnv) {
+export function createRequireAuth(authService: AuthService, _env: AppEnv) {
   return async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     const cookies = req.cookies as Record<string, string | undefined> | undefined;
     const rawToken = cookies?.[SESSION_COOKIE_NAME] ?? '';
@@ -49,10 +40,7 @@ export function createRequireAuth(authService: AuthService, env: AppEnv) {
     req.auth = session;
 
     const method = req.method.toUpperCase();
-    if (
-      env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
-      !['GET', 'HEAD', 'OPTIONS'].includes(method)
-    ) {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       verifyCsrfTokenConstantTime(session.csrfToken, req.get(CSRF_HEADER_NAME));
     }
 

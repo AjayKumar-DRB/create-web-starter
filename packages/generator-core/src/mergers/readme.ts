@@ -258,11 +258,15 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
   lines.push(
     '## Security & Architecture Notes',
     '',
-    '- Passwords hashed with Argon2id (`@node-rs/argon2`); opaque sessions stored as SHA-256 hashes in `' +
-      `${primaryDatabase}\`.`,
-    '- Production startup fails fast if `SESSION_SECRET` is missing, placeholder-valued, or under 16 characters.',
-    '- Cookies use `HttpOnly`, `SameSite=Lax` (`same-origin` proxy) or `SameSite=None; Secure` (`cross-origin`) with strict origin + Fetch Metadata checks and CSRF validation.',
-    '- Public `/register` always assigns role `USER`; promote/seed `ADMIN` exclusively via `seed:admin`.',
+    '- Passwords hashed with Argon2id (`@node-rs/argon2`); opaque 256-bit sessions stored as SHA-256 hashes directly verified against `' +
+      `${primaryDatabase}\` (no stale session cache).`,
+    '- Rate-limit identifiers use keyed HMAC-SHA-256 (`RATE_LIMIT_HMAC_SECRET` or derived from `SESSION_SECRET`) so raw emails/IPs are never exposed in Redis keys.',
+    "- Production or HTTPS startup fails fast if `SESSION_SECRET` is missing, placeholder-valued, trivial, or under 32 characters (`openssl rand -hex 32` or `node -e \"console.log(require('node:crypto').randomBytes(32).toString('hex'))\"`).",
+    '- Cookies use `HttpOnly`, `SameSite=Lax` (`same-origin` proxy) or `SameSite=None; Secure` (`cross-origin`), with strict `Origin` + Fetch Metadata checks and constant-time session-bound `X-CSRF-Token` verification on all authenticated mutations (including logout) in both modes.',
+    '- **Trusted Ingress & Proxy Boundaries:** Local dev (`TRUST_PROXY=false`, `TRUST_PROXY_EDGE_HEADERS=false`) strips forwarded headers and uses account-scoped throttling rather than per-IP buckets because `127.0.0.1` cannot distinguish remote clients. For production per-IP rate limiting, place an ingress (Nginx/Caddy/ALB) that overwrites client IP headers, restrict direct access to the API port (or set a 32+ char `TRUSTED_PROXY_SECRET`), and configure matching `TRUST_PROXY` hops + `TRUST_PROXY_EDGE_HEADERS=true` (`same-origin`).',
+    '- **HTTP Security Headers & CSP:** Frontend uses per-request nonce CSP (`src/proxy.ts`), requiring dynamic SSR rendering (`force-dynamic`) rather than static CDN caching; backend uses Helmet (`no-store` on `/api/v1/auth/*`, `/notes`, `/health`). Production HTTPS emits `Strict-Transport-Security: max-age=31536000` (`HSTS_INCLUDE_SUBDOMAINS=true` opt-in).',
+    '- **Docker Loopback Binding:** Compose binds DB/Redis ports to `127.0.0.1` by default so unauthenticated dev MongoDB/Redis containers are not exposed on LAN/public interfaces. Enable database/Redis authentication and TLS before exposing services beyond loopback.',
+    '- Public `/register` always assigns role `USER`; protected `(app)` cookie redirect is UX-only (DB validation remains authoritative); promote/seed `ADMIN` exclusively via `seed:admin`.',
     '- Visit `/settings/appearance` signed in as `ADMIN` to customize the Basis v1.0 design system live without flash on SSR.',
     ''
   );

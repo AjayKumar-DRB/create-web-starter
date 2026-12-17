@@ -53,7 +53,7 @@
     {
       "serviceName": "postgres",
       "volumeName": "postgres_data",
-      "yaml": "  postgres:\n    image: postgres:17-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '${POSTGRES_PORT:-{{POSTGRES_PORT}}}:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  postgres:\n    image: postgres:17-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '127.0.0.1:${POSTGRES_PORT:-{{POSTGRES_PORT}}}:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

@@ -100,6 +100,13 @@ export function toAppError(err: unknown): AppError | null {
   if (err instanceof AppError) {
     return err;
   }
+  if (
+    err instanceof SyntaxError &&
+    (('status' in err && (err as { status?: unknown }).status === 400) ||
+      ('statusCode' in err && (err as { statusCode?: unknown }).statusCode === 400))
+  ) {
+    return new ValidationError('Invalid JSON payload');
+  }
   if (isDbUnavailableCandidate(err)) {
     const msg =
       err instanceof Error && err.message

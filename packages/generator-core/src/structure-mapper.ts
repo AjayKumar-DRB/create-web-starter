@@ -3,7 +3,9 @@ import type { EnvEntry, GeneratorConfig } from '@web-starter/schemas';
 import { buildEnvExample } from './mergers/env.js';
 import {
   type PackageJsonLike,
+  buildStandaloneAllowBuildsYaml,
   canonicalizeAndSortPackageJson,
+  resolveAllowedBuildPackages,
   resolveCatalogDependencies,
 } from './mergers/package-json.js';
 import { rewriteModuleSpecifiers } from './specifier-rewriter.js';
@@ -17,7 +19,11 @@ const FRONTEND_ENV_KEYS = new Set([
   'WEB_PORT',
   'API_INTERNAL_URL',
   'NEXT_PUBLIC_API_BASE',
+  'TRUST_PROXY_EDGE_HEADERS',
+  'HSTS_INCLUDE_SUBDOMAINS',
 ]);
+
+const SHARED_SEPARATE_ENV_KEYS = new Set(['NODE_ENV', 'HSTS_INCLUDE_SUBDOMAINS']);
 
 function readBufferJson(buffer: Map<string, string | Buffer>, relPath: string): PackageJsonLike {
   const raw = buffer.get(relPath);
@@ -384,6 +390,10 @@ export function transformToSeparateStructure(params: {
   out.set('frontend/.node-version', rootNodeVersion);
   out.set('frontend/.npmrc', rootNpmrc);
   out.set(
+    'frontend/pnpm-workspace.yaml',
+    buildStandaloneAllowBuildsYaml(resolveAllowedBuildPackages(config, 'frontend'))
+  );
+  out.set(
     'frontend/.env.example',
     buildEnvExample(envEntries.filter((entry) => FRONTEND_ENV_KEYS.has(entry.key)))
   );
@@ -424,8 +434,16 @@ export function transformToSeparateStructure(params: {
   out.set('backend/.node-version', rootNodeVersion);
   out.set('backend/.npmrc', rootNpmrc);
   out.set(
+    'backend/pnpm-workspace.yaml',
+    buildStandaloneAllowBuildsYaml(resolveAllowedBuildPackages(config, 'backend'))
+  );
+  out.set(
     'backend/.env.example',
-    buildEnvExample(envEntries.filter((entry) => !FRONTEND_ENV_KEYS.has(entry.key)))
+    buildEnvExample(
+      envEntries.filter(
+        (entry) => !FRONTEND_ENV_KEYS.has(entry.key) || SHARED_SEPARATE_ENV_KEYS.has(entry.key)
+      )
+    )
   );
   out.set(
     'backend/tsconfig.json',

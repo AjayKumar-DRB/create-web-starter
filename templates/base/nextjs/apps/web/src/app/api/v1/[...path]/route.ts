@@ -1,5 +1,10 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { getServerApiBaseUrl } from '@/lib/server-api-url';
+import {
+  ProxyPathError,
+  buildForwardProxyHeaders,
+  buildSafeProxyTargetUrl,
+  getServerApiBaseUrl,
+} from '@/lib/server-api-url';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -10,13 +15,23 @@ async function proxyRequest(
 ): Promise<NextResponse> {
   const { path } = await context.params;
   const upstreamBase = getServerApiBaseUrl();
-  const targetUrl = new URL(`${upstreamBase}/api/v1/${path.join('/')}`);
-  targetUrl.search = req.nextUrl.search;
 
-  const forwardHeaders = new Headers(req.headers);
-  forwardHeaders.delete('host');
-  forwardHeaders.delete('connection');
-  forwardHeaders.delete('content-length');
+  let targetUrl: URL;
+  try {
+    targetUrl = buildSafeProxyTargetUrl(upstreamBase, path, req.nextUrl.search);
+  } catch (err) {
+    const message = err instanceof ProxyPathError ? err.message : 'Invalid API proxy path';
+    return NextResponse.json(
+      {
+        success: false,
+        message,
+        error: { code: 'VALIDATION_ERROR' },
+      },
+      { status: 400 }
+    );
+  }
+
+  const forwardHeaders = buildForwardProxyHeaders(req.headers);
 
   const method = req.method.toUpperCase();
   const body = method === 'GET' || method === 'HEAD' ? undefined : await req.arrayBuffer();
@@ -37,6 +52,12 @@ async function proxyRequest(
     const cacheControl = upstreamRes.headers.get('cache-control');
     if (cacheControl) {
       responseHeaders.set('cache-control', cacheControl);
+    } else if (
+      targetUrl.pathname.startsWith('/api/v1/auth') ||
+      targetUrl.pathname.startsWith('/api/v1/notes') ||
+      targetUrl.pathname.startsWith('/api/v1/health')
+    ) {
+      responseHeaders.set('cache-control', 'no-store, max-age=0');
     }
     for (const cookie of upstreamRes.headers.getSetCookie()) {
       responseHeaders.append('set-cookie', cookie);

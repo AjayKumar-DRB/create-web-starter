@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { loadEnv } from '{{PROJECT_SCOPE}}/config';
@@ -11,6 +12,7 @@ import {
   InMemoryRateLimiter,
   NoopCacheStore,
   type RuntimeContainer,
+  TRUSTED_PROXY_SECRET_HEADER,
   type StoredSession,
   type StoredUser,
 } from '{{PROJECT_SCOPE}}/core';
@@ -18,6 +20,8 @@ import { createApp } from '../src/app.js';
 
 function createInMemoryContainer(): RuntimeContainer & {
   expireAllSessions(): void;
+  setUserRoleInStore(userId: string, role: UserRole): void;
+  deleteUserInStore(userId: string): void;
 } {
   const users = new Map<string, StoredUser>();
   const sessions = new Map<string, StoredSession>();
@@ -30,6 +34,15 @@ function createInMemoryContainer(): RuntimeContainer & {
       for (const s of sessions.values()) {
         s.expiresAt = past;
       }
+    },
+    setUserRoleInStore(userId: string, role: UserRole) {
+      const existing = users.get(userId);
+      if (existing) {
+        users.set(userId, { ...existing, role });
+      }
+    },
+    deleteUserInStore(userId: string) {
+      users.delete(userId);
     },
     userRepo: {
       async findByEmail(email) {
@@ -122,7 +135,11 @@ function extractCsrfToken(body: unknown): string {
   return '';
 }
 
-async function runExpressProxyProbe(trustProxyRaw: string) {
+async function runExpressProxyProbe(
+  trustProxyRaw: string,
+  extraEnv: Record<string, string | undefined> = {},
+  extraHeaders: Record<string, string> = {}
+) {
   const seenKeys: string[] = [];
   const base = createInMemoryContainer();
   const baseLimiter = new InMemoryRateLimiter();
@@ -135,17 +152,28 @@ async function runExpressProxyProbe(trustProxyRaw: string) {
       },
     },
   };
-  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw });
+  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw, ...extraEnv });
   const { app } = createApp(container, env);
-  await request(app)
+  const req = request(app)
     .post('/api/v1/auth/login')
-    .set('X-Forwarded-For', '192.0.2.5, 198.51.100.1, 203.0.113.10')
-    .send({ email: 'nobody@example.com', password: 'WrongPassword123!' });
-  return { app, key: seenKeys[0] ?? '' };
+    .set('X-Forwarded-For', '192.0.2.5, 198.51.100.1, 203.0.113.10');
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    req.set(k, v);
+  }
+  await req.send({ email: 'nobody@example.com', password: 'WrongPassword123!' });
+  return { app, env, keys: seenKeys };
+}
+
+function expectedRateLimitHmac(secret: string, identifier: string): string {
+  const derivedKey = crypto
+    .createHmac('sha256', secret)
+    .update('web-starter:rate-limit:v1')
+    .digest();
+  return crypto.createHmac('sha256', derivedKey).update(identifier).digest('hex');
 }
 
 describe('Express API Auth & Theme Contract', () => {
-  it('registers USER, validates /auth/me, blocks USER from theme update, allows ADMIN theme update, and logs out', async () => {
+  it('enforces auth, RBAC, same-origin X-CSRF-Token, immediate DB role/delete checks, and logout', async () => {
     const container = createInMemoryContainer();
     const { app, authService } = createApp(container);
 
@@ -155,6 +183,7 @@ describe('Express API Auth & Theme Contract', () => {
     expect(reg.status).toBe(201);
     expect(reg.body.data.user.role).toBe('USER');
     const userCookie = reg.headers['set-cookie'];
+    const userCsrf = extractCsrfToken(reg.body);
 
     const me = await request(app).get('/api/v1/auth/me').set('Cookie', userCookie);
     expect(me.status).toBe(200);
@@ -164,11 +193,12 @@ describe('Express API Auth & Theme Contract', () => {
     const forbiddenTheme = await request(app)
       .patch('/api/v1/theme')
       .set('Cookie', userCookie)
+      .set('X-CSRF-Token', userCsrf)
       .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#111111' } });
     expect(forbiddenTheme.status).toBe(403);
 
-    // Seed ADMIN and update theme
-    await authService.createSeedAdmin({
+    // Seed ADMIN and test same-origin CSRF enforcement + update theme
+    const admin = await authService.createSeedAdmin({
       email: 'admin@example.com',
       password: 'AdminPassword123!',
       name: 'Admin User',
@@ -178,19 +208,165 @@ describe('Express API Auth & Theme Contract', () => {
       .send({ email: 'admin@example.com', password: 'AdminPassword123!' });
     expect(adminLogin.status).toBe(200);
     const adminCookie = adminLogin.headers['set-cookie'];
+    const adminCsrf = extractCsrfToken(adminLogin.body);
+
+    const missingSameOriginCsrf = await request(app)
+      .patch('/api/v1/theme')
+      .set('Cookie', adminCookie)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#2563eb' } });
+    expect(missingSameOriginCsrf.status).toBe(403);
 
     const patchTheme = await request(app)
       .patch('/api/v1/theme')
       .set('Cookie', adminCookie)
+      .set('X-CSRF-Token', adminCsrf)
       .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#2563eb' } });
     expect(patchTheme.status).toBe(200);
     expect(patchTheme.body.data.light.primary).toBe('#2563eb');
 
-    // Logout revokes session
-    const logout = await request(app).post('/api/v1/auth/logout').set('Cookie', userCookie);
+    // Role demotion in primary DB takes effect immediately without stale cache
+    container.setUserRoleInStore(admin.id, 'USER');
+    const demotedPatch = await request(app)
+      .patch('/api/v1/theme')
+      .set('Cookie', adminCookie)
+      .set('X-CSRF-Token', adminCsrf)
+      .send({ light: { ...DEFAULT_THEME_CONFIG.light, primary: '#111111' } });
+    expect(demotedPatch.status).toBe(403);
+
+    // Deleted user in primary DB is rejected immediately
+    container.deleteUserInStore(admin.id);
+    const deletedMe = await request(app).get('/api/v1/auth/me').set('Cookie', adminCookie);
+    expect(deletedMe.status).toBe(401);
+
+    // Logout without CSRF blocked in same-origin mode; valid CSRF revokes session
+    const logoutNoCsrf = await request(app).post('/api/v1/auth/logout').set('Cookie', userCookie);
+    expect(logoutNoCsrf.status).toBe(403);
+    expect((await request(app).get('/api/v1/auth/me').set('Cookie', userCookie)).status).toBe(200);
+
+    const logout = await request(app)
+      .post('/api/v1/auth/logout')
+      .set('Cookie', userCookie)
+      .set('X-CSRF-Token', userCsrf);
     expect(logout.status).toBe(200);
     const meAfterLogout = await request(app).get('/api/v1/auth/me').set('Cookie', userCookie);
     expect(meAfterLogout.status).toBe(401);
+  }, 15_000);
+
+  it('uses keyed HMAC identifiers and validates trusted proxy secrets', async () => {
+    const disabled = await runExpressProxyProbe('false');
+    expect(disabled.app.get('trust proxy')).toBe(false);
+    expect(disabled.keys[0]).toBe(
+      `auth:login:acct:${expectedRateLimitHmac(disabled.env.SESSION_SECRET, 'nobody@example.com')}`
+    );
+    expect(disabled.keys.join(',')).not.toContain('203.0.113.10');
+    expect(disabled.keys.join(',')).not.toContain('nobody@example.com');
+
+    const oneHop = await runExpressProxyProbe('1');
+    expect(oneHop.app.get('trust proxy')).toBe(1);
+    expect(oneHop.keys[0]).toBe(
+      `auth:login:ip:${expectedRateLimitHmac(oneHop.env.SESSION_SECRET, '203.0.113.10')}`
+    );
+    expect(oneHop.keys[1]).toBe(
+      `auth:login:pair:${expectedRateLimitHmac(oneHop.env.SESSION_SECRET, '203.0.113.10:nobody@example.com')}`
+    );
+    expect(oneHop.keys.join(',')).not.toContain('203.0.113.10');
+    expect(oneHop.keys.join(',')).not.toContain('nobody@example.com');
+
+    const twoHops = await runExpressProxyProbe('2');
+    expect(twoHops.keys[0]).toBe(
+      `auth:login:ip:${expectedRateLimitHmac(twoHops.env.SESSION_SECRET, '198.51.100.1')}`
+    );
+
+    const proxySecret = '0123456789abcdef0123456789abcdef';
+    const spoofedWithSecret = await runExpressProxyProbe(
+      '1',
+      { TRUSTED_PROXY_SECRET: proxySecret },
+      { [TRUSTED_PROXY_SECRET_HEADER]: 'wrong-secret' }
+    );
+    expect(spoofedWithSecret.keys[0]).toMatch(/^auth:login:acct:/);
+
+    const validWithSecret = await runExpressProxyProbe(
+      '1',
+      { TRUSTED_PROXY_SECRET: proxySecret },
+      { [TRUSTED_PROXY_SECRET_HEADER]: proxySecret }
+    );
+    expect(validWithSecret.keys[0]).toBe(
+      `auth:login:ip:${expectedRateLimitHmac(validWithSecret.env.SESSION_SECRET, '203.0.113.10')}`
+    );
+  }, 15_000);
+
+  it('enforces IP spraying limits without sharing a global loopback bucket', async () => {
+    // Multi-account password spray from one trusted IP hits 429; different accounts on loopback do NOT share a global bucket
+    const sprayContainer = createInMemoryContainer();
+    const { app: sprayApp } = createApp(
+      sprayContainer,
+      loadEnv({ NODE_ENV: 'test', TRUST_PROXY: '1' })
+    );
+    for (let i = 0; i < 30; i++) {
+      const res = await request(sprayApp)
+        .post('/api/v1/auth/login')
+        .set('X-Forwarded-For', '203.0.113.55')
+        .send({ email: `victim-${i}@example.com`, password: 'WrongPassword123!' });
+      expect(res.status).toBe(401);
+    }
+    const blockedSpray = await request(sprayApp)
+      .post('/api/v1/auth/login')
+      .set('X-Forwarded-For', '203.0.113.55')
+      .send({ email: 'victim-31@example.com', password: 'WrongPassword123!' });
+    expect(blockedSpray.status).toBe(429);
+
+    const loopbackContainer = createInMemoryContainer();
+    const { app: loopbackApp } = createApp(
+      loopbackContainer,
+      loadEnv({ NODE_ENV: 'test', TRUST_PROXY: 'false' })
+    );
+    for (let i = 0; i < 12; i++) {
+      const res = await request(loopbackApp)
+        .post('/api/v1/auth/register')
+        .send({ email: `u-${i}@example.com`, password: 'Password123!', name: `User ${i}` });
+      expect(res.status).toBe(201);
+    }
+  }, 30_000);
+
+  it('sets security headers, no-store, Vary: Origin, opt-in HSTS, and returns 400 for malformed JSON', async () => {
+    const devContainer = createInMemoryContainer();
+    const { app: devApp } = createApp(devContainer);
+
+    const badJson = await request(devApp)
+      .post('/api/v1/auth/login')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(badJson.status).toBe(400);
+    expect(badJson.body.error.code).toBe('VALIDATION_ERROR');
+    expect(badJson.headers['x-powered-by']).toBeUndefined();
+    expect(badJson.headers['x-content-type-options']).toBe('nosniff');
+    expect(badJson.headers['x-frame-options']).toBe('DENY');
+    expect(badJson.headers['vary']).toContain('Origin');
+    expect(badJson.headers['cache-control']).toContain('no-store');
+    expect(badJson.headers['strict-transport-security']).toBeUndefined();
+
+    const prodDefaultContainer = createInMemoryContainer();
+    const prodDefaultEnv = loadEnv({
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://app.example.com',
+      CORS_ORIGIN: 'https://app.example.com',
+      SESSION_SECRET: '0123456789abcdef0123456789abcdef',
+    });
+    const prodDefaultApp = createApp(prodDefaultContainer, prodDefaultEnv).app;
+    const prodRes = await request(prodDefaultApp).get('/api/v1/theme');
+    expect(prodRes.headers['strict-transport-security']).toBe('max-age=31536000');
+    expect(prodRes.headers['strict-transport-security']).not.toContain('includeSubDomains');
+
+    const prodSubdomainsEnv = loadEnv({
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://app.example.com',
+      CORS_ORIGIN: 'https://app.example.com',
+      HSTS_INCLUDE_SUBDOMAINS: 'true',
+      SESSION_SECRET: '0123456789abcdef0123456789abcdef',
+    });
+    const prodSubApp = createApp(createInMemoryContainer(), prodSubdomainsEnv).app;
+    const subRes = await request(prodSubApp).get('/api/v1/theme');
+    expect(subRes.headers['strict-transport-security']).toContain('includeSubDomains');
   });
 
   it('enforces logout CSRF rules across all 6 session states in cross-origin mode', async () => {
@@ -260,23 +436,6 @@ describe('Express API Auth & Theme Contract', () => {
       .set('Origin', 'https://app.example.com')
       .set('Cookie', reg2.headers['set-cookie']);
     expect(expiredLogout.status).toBe(200);
-  });
-
-  it('respects TRUST_PROXY hop configuration and blocks spoofed X-Forwarded-For headers', async () => {
-    const disabled = await runExpressProxyProbe('false');
-    expect(disabled.app.get('trust proxy')).toBe(false);
-    expect(disabled.key).not.toContain('203.0.113.10');
-    expect(disabled.key).not.toContain('198.51.100.1');
-
-    const oneHop = await runExpressProxyProbe('1');
-    expect(oneHop.app.get('trust proxy')).toBe(1);
-    expect(oneHop.key).toContain('203.0.113.10');
-    expect(oneHop.key).not.toContain('192.0.2.5');
-
-    const twoHops = await runExpressProxyProbe('2');
-    expect(twoHops.app.get('trust proxy')).toBe(2);
-    expect(twoHops.key).toContain('198.51.100.1');
-    expect(twoHops.key).not.toContain('192.0.2.5');
   });
 
   it('hides detailed health checks when unauthenticated and isolates secondary DB outages to 503', async () => {

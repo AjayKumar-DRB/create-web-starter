@@ -102,11 +102,18 @@ function resolveTemplatesRoot(): string {
 
 function runPnpmInstall(cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('pnpm', ['install'], {
-      cwd,
-      stdio: 'pipe',
-      shell: process.platform === 'win32',
-    });
+    const child =
+      process.platform === 'win32'
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'pnpm install'], {
+            cwd,
+            stdio: 'pipe',
+            shell: false,
+          })
+        : spawn('pnpm', ['install'], {
+            cwd,
+            stdio: 'pipe',
+            shell: false,
+          });
     let stderr = '';
     child.stderr?.on('data', (chunk) => {
       stderr += String(chunk);
