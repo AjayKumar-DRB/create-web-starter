@@ -1,0 +1,100 @@
+name: Release create-web-starter
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        structure: ['monorepo', 'separate']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: vp check
+      - run: pnpm test
+      - run: pnpm exec tsx tests/matrix/run-matrix.ts --structure=${{ matrix.structure }} --full
+
+  docker-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Run full live Docker and Playwright suite
+        run: pnpm exec tsx tests/integration/docker-verify.ts
+      - name: Clean up isolated Docker resources
+        if: always()
+        run: |
+          docker rm -f cws-it-pg cws-it-mongo cws-it-redis >/dev/null 2>&1 || true
+
+  publish:
+    needs: [verify, docker-verify]
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+          registry-url: 'https://registry.npmjs.org'
+      - run: npm install -g vite-plus
+      - name: Ensure npm CLI supports OIDC Trusted Publishing (>= 11.5.1)
+        run: |
+          node -e "
+            const { execSync } = require('node:child_process');
+            const v = execSync('npm --version', { encoding: 'utf8' }).trim();
+            const [maj, min, pat] = v.split('.').map((n) => parseInt(n, 10));
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log('Detected npm:', v, 'OIDC compatible:', ok);
+            if (!ok) {
+              execSync('npm install -g npm@^11.5.1', { stdio: 'inherit' });
+            }
+          "
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Stage npm package and validate manifest
+        run: |
+          pnpm --filter create-web-starter run stage:npm
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('packages/cli/.npm-publish/package.json', 'utf8'));
+            const text = JSON.stringify(pkg);
+            if (text.includes('catalog:') || text.includes('workspace:')) {
+              throw new Error('Staged package.json contains unresolved catalog:/workspace: spec');
+            }
+            const refType = '${{ github.ref_type }}';
+            const refName = '${{ github.ref_name }}';
+            if (refType === 'tag' && refName !== 'v' + pkg.version) {
+              throw new Error('Tag ' + refName + ' does not match package version v' + pkg.version);
+            }
+            console.log('Verified staged package:', pkg.name + '@' + pkg.version);
+          "
+      - name: Publish to npm with OIDC Provenance
+        run: npm publish packages/cli/.npm-publish --provenance --access public

@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { DEFAULT_THEME_CONFIG, ThemeConfigSchema } from '{{PROJECT_SCOPE}}/validation';
 import type { ThemeConfig } from '{{PROJECT_SCOPE}}/validation';
@@ -36,6 +36,8 @@ async function fetchInitialTheme(): Promise<ThemeConfig> {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const initialTheme = await fetchInitialTheme();
   const cookieStore = await cookies();
+  const headersList = await headers();
+  const nonce = headersList.get('x-nonce') ?? undefined;
   const modeCookie = cookieStore.get(THEME_STORAGE_MODE_COOKIE)?.value;
   const initialMode: 'light' | 'dark' | 'system' =
     modeCookie === 'light' || modeCookie === 'dark' || modeCookie === 'system'
@@ -56,9 +58,10 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       suppressHydrationWarning
     >
       <head>
-        <style id="ds-theme-vars" dangerouslySetInnerHTML={{ __html: cssText }} />
+        <style id="ds-theme-vars" nonce={nonce} dangerouslySetInnerHTML={{ __html: cssText }} />
         {initialMode === 'system' && (
           <script
+            nonce={nonce}
             dangerouslySetInnerHTML={{
               __html:
                 "if(window.matchMedia('(prefers-color-scheme:dark)').matches){document.documentElement.setAttribute('data-theme','dark')}",

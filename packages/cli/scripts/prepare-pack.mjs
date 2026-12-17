@@ -6,7 +6,6 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const cliDir = path.resolve(currentDir, '..');
 const repoRoot = path.resolve(cliDir, '../..');
 const pkgPath = path.join(cliDir, 'package.json');
-const backupPath = path.join(cliDir, '.package.json.prepack.bak');
 const workspaceYamlPath = path.join(repoRoot, 'pnpm-workspace.yaml');
 
 /**
@@ -78,9 +77,7 @@ export function resolvePublishManifest(pkg, catalog) {
 const stageDir = path.join(cliDir, '.npm-publish');
 
 export function buildResolvedPackageJson() {
-  const sourceText = fs.existsSync(backupPath)
-    ? fs.readFileSync(backupPath, 'utf8')
-    : fs.readFileSync(pkgPath, 'utf8');
+  const sourceText = fs.readFileSync(pkgPath, 'utf8');
   const pkg = JSON.parse(sourceText);
   const catalog = parsePnpmCatalog(fs.readFileSync(workspaceYamlPath, 'utf8'));
   return {
@@ -127,21 +124,7 @@ export function stagePublishDirectory(targetDir = stageDir) {
 
 const mode = process.argv[2];
 
-if (mode === 'pre') {
-  assertBuildArtifactsExist();
-
-  const { sourceText, resolved } = buildResolvedPackageJson();
-  if (!fs.existsSync(backupPath)) {
-    fs.writeFileSync(backupPath, sourceText, 'utf8');
-  }
-
-  fs.writeFileSync(pkgPath, `${JSON.stringify(resolved, null, 2)}\n`, 'utf8');
-} else if (mode === 'post') {
-  if (fs.existsSync(backupPath)) {
-    fs.writeFileSync(pkgPath, fs.readFileSync(backupPath, 'utf8'), 'utf8');
-    fs.rmSync(backupPath, { force: true });
-  }
-} else if (mode === 'stage') {
+if (mode === 'stage') {
   const stagedPath = stagePublishDirectory();
   console.log(`Staged publish-ready npm package at ${stagedPath}`);
 } else if (mode === 'guard') {
@@ -157,4 +140,9 @@ if (mode === 'pre') {
     );
     process.exit(1);
   }
+} else if (mode === 'pre' || mode === 'post') {
+  console.error(
+    'ERROR: In-place prepack/postpack manifest mutation has been removed. Run `pnpm --filter create-web-starter run stage:npm` and pack/publish `packages/cli/.npm-publish`.'
+  );
+  process.exit(1);
 }

@@ -1,12 +1,22 @@
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { toAppError } from '{{PROJECT_SCOPE}}/core';
 
 @Catch()
 export class AppExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
+    const req = ctx.getRequest<Request>();
     const res = ctx.getResponse<Response>();
+
+    if (
+      req.url.startsWith('/api/v1/auth') ||
+      req.url.startsWith('/api/v1/notes') ||
+      req.url.startsWith('/api/v1/health')
+    ) {
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+    }
 
     const appErr = toAppError(exception);
     if (appErr) {
@@ -23,10 +33,12 @@ export class AppExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
+      const code =
+        status === 400 ? 'VALIDATION_ERROR' : status === 404 ? 'NOT_FOUND' : `HTTP_${status}`;
       res.status(status).json({
         success: false,
-        message: exception.message,
-        error: { code: `HTTP_${status}` },
+        message: status === 400 ? 'Invalid JSON payload' : exception.message,
+        error: { code },
       });
       return;
     }

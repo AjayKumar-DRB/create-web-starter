@@ -11,7 +11,51 @@ const DISALLOWED_PRODUCTION_SECRETS = new Set([
   'changeme',
   'change-me',
   'secret',
+  '01234567890123456789012345678901',
 ]);
+
+export function parseBooleanEnvFlag(raw: unknown, fieldName: string): boolean {
+  if (raw === undefined || raw === null || raw === '') {
+    return false;
+  }
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === '' || normalized === 'false' || normalized === '0') {
+      return false;
+    }
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+  }
+  throw new Error(`${fieldName} must be true or false`);
+}
+
+function parseHttpOriginsList(raw: string): string[] {
+  const parts = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error('CORS_ORIGIN must include at least one valid http(s) origin');
+  }
+  const origins = new Set<string>();
+  for (const part of parts) {
+    let parsed: URL;
+    try {
+      parsed = new URL(part);
+    } catch {
+      throw new Error(`CORS_ORIGIN entry "${part}" is not a valid URL`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`CORS_ORIGIN entry "${part}" must use http:// or https://`);
+    }
+    origins.add(parsed.origin);
+  }
+  return Array.from(origins);
+}
 
 export type TrustProxyValue = boolean | number;
 
@@ -58,7 +102,14 @@ const BaseEnvSchema = z.object({
   API_INTERNAL_URL: z.string().url().optional(),
   DATABASE_PRIMARY: z.enum(['postgres', 'mongodb']).default('{{PRIMARY_DB}}'),
   AUTH_DEPLOYMENT_MODE: z.enum(['same-origin', 'cross-origin']).default('same-origin'),
-  APP_ORIGIN: z.string().url().default('http://localhost:3000'),
+  APP_ORIGIN: z
+    .string()
+    .url()
+    .refine((val) => {
+      const p = new URL(val).protocol;
+      return p === 'http:' || p === 'https:';
+    }, 'APP_ORIGIN must use http:// or https://')
+    .default('http://localhost:3000'),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
   COOKIE_DOMAIN: z.string().optional(),
   TRUST_PROXY: z
@@ -75,40 +126,111 @@ const BaseEnvSchema = z.object({
         return z.NEVER;
       }
     }),
+  TRUSTED_PROXY_SECRET: z.string().optional(),
+  RATE_LIMIT_HMAC_SECRET: z.string().optional(),
+  HSTS_INCLUDE_SUBDOMAINS: z
+    .unknown()
+    .optional()
+    .transform((val, ctx) => {
+      try {
+        return parseBooleanEnvFlag(val, 'HSTS_INCLUDE_SUBDOMAINS');
+      } catch (err) {
+        ctx.addIssue({
+          code: 'custom',
+          message: err instanceof Error ? err.message : 'Invalid HSTS_INCLUDE_SUBDOMAINS value',
+        });
+        return z.NEVER;
+      }
+    }),
   SESSION_SECRET: z.string().optional(),
   POSTGRES_URL: z.string().optional(),
   MONGODB_URI: z.string().optional(),
   REDIS_URL: z.string().optional(),
 });
 
+export function isEffectiveProductionRuntime(
+  env: Pick<AppEnv, 'NODE_ENV' | 'APP_ORIGIN' | 'CORS_ORIGIN'>
+): boolean {
+  if (env.NODE_ENV === 'production') {
+    return true;
+  }
+  if (env.NODE_ENV === 'test') {
+    return false;
+  }
+  if (env.APP_ORIGIN.toLowerCase().startsWith('https://')) {
+    return true;
+  }
+  try {
+    return parseHttpOriginsList(env.CORS_ORIGIN).some((origin) => origin.startsWith('https://'));
+  } catch {
+    return false;
+  }
+}
+
 const EnvSchema = BaseEnvSchema.superRefine((data, ctx) => {
+  let corsOrigins: string[] = [];
+  try {
+    corsOrigins = parseHttpOriginsList(data.CORS_ORIGIN);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CORS_ORIGIN'],
+      message: err instanceof Error ? err.message : 'Invalid CORS_ORIGIN',
+    });
+  }
+
+  if (data.TRUSTED_PROXY_SECRET !== undefined && data.TRUSTED_PROXY_SECRET.trim().length > 0) {
+    if (data.TRUSTED_PROXY_SECRET.trim().length < 32) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TRUSTED_PROXY_SECRET'],
+        message: 'TRUSTED_PROXY_SECRET must be at least 32 characters when configured',
+      });
+    }
+  }
+
+  if (data.RATE_LIMIT_HMAC_SECRET !== undefined && data.RATE_LIMIT_HMAC_SECRET.trim().length > 0) {
+    if (data.RATE_LIMIT_HMAC_SECRET.trim().length < 32) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RATE_LIMIT_HMAC_SECRET'],
+        message: 'RATE_LIMIT_HMAC_SECRET must be at least 32 characters when configured',
+      });
+    }
+  }
+
+  const hasHttpsOrigin =
+    data.APP_ORIGIN.toLowerCase().startsWith('https://') ||
+    corsOrigins.some((origin) => origin.startsWith('https://'));
+  const strictProd = data.NODE_ENV === 'production' || (data.NODE_ENV !== 'test' && hasHttpsOrigin);
+
   const rawSecret = data.SESSION_SECRET;
   const trimmed = rawSecret?.trim() ?? '';
 
-  if (data.NODE_ENV === 'production') {
+  if (strictProd) {
     if (!rawSecret || trimmed.length === 0) {
       ctx.addIssue({
         code: 'custom',
         path: ['SESSION_SECRET'],
         message:
-          'SESSION_SECRET is required in production (set a unique random string of at least 16 characters; 32+ recommended).',
+          'SESSION_SECRET is required in production and HTTPS deployments (generate 32+ random bytes, e.g. with `openssl rand -hex 32`).',
       });
       return;
     }
-    if (trimmed.length < 16) {
+    if (trimmed.length < 32) {
       ctx.addIssue({
         code: 'custom',
         path: ['SESSION_SECRET'],
-        message: 'SESSION_SECRET must be at least 16 characters',
+        message: 'SESSION_SECRET must be at least 32 characters in production',
       });
       return;
     }
-    if (DISALLOWED_PRODUCTION_SECRETS.has(trimmed.toLowerCase())) {
+    if (DISALLOWED_PRODUCTION_SECRETS.has(trimmed.toLowerCase()) || /^(.)\1+$/.test(trimmed)) {
       ctx.addIssue({
         code: 'custom',
         path: ['SESSION_SECRET'],
         message:
-          'SESSION_SECRET cannot use an example placeholder or development default when NODE_ENV=production.',
+          'SESSION_SECRET cannot use an example placeholder, development default, or trivial repeated secret in production.',
       });
       return;
     }
@@ -124,6 +246,8 @@ const EnvSchema = BaseEnvSchema.superRefine((data, ctx) => {
   }
 }).transform((data) => ({
   ...data,
+  TRUSTED_PROXY_SECRET: data.TRUSTED_PROXY_SECRET?.trim() || undefined,
+  RATE_LIMIT_HMAC_SECRET: data.RATE_LIMIT_HMAC_SECRET?.trim() || undefined,
   SESSION_SECRET: data.SESSION_SECRET ?? DEV_DEFAULT_SESSION_SECRET,
 }));
 
@@ -161,14 +285,11 @@ export function getApiInternalUrl(
   return `http://127.0.0.1:${apiPort}`;
 }
 
-export function getTrustedOrigins(env: AppEnv): string[] {
+export function getTrustedOrigins(env: Pick<AppEnv, 'APP_ORIGIN' | 'CORS_ORIGIN'>): string[] {
   const origins = new Set<string>();
   origins.add(new URL(env.APP_ORIGIN).origin);
-  for (const part of env.CORS_ORIGIN.split(',')) {
-    const trimmed = part.trim();
-    if (trimmed) {
-      origins.add(new URL(trimmed).origin);
-    }
+  for (const origin of parseHttpOriginsList(env.CORS_ORIGIN)) {
+    origins.add(origin);
   }
   return Array.from(origins);
 }

@@ -183,5 +183,12 @@ describe('create-web-starter CLI config and flags', () => {
         fs.existsSync(path.join(stagedOut, 'templates/base/workspace/package.json.tmpl'))
       ).toBe(true);
     }
+
+    const preAttempt = spawnSync(process.execPath, [preparePackPath, 'pre'], { encoding: 'utf8' });
+    expect(preAttempt.status).toBe(1);
+    const guardAttempt = spawnSync(process.execPath, [preparePackPath, 'guard'], {
+      encoding: 'utf8',
+    });
+    expect(guardAttempt.status).toBe(1);
   }, 20_000);
 });

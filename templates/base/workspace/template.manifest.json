@@ -14,12 +14,14 @@
     { "key": "WEB_PORT", "value": "3000" },
     { "key": "API_PORT", "value": "4000" },
     { "key": "API_INTERNAL_URL", "value": "http://127.0.0.1:4000", "comment": "Server-only API base URL used by Next.js SSR and /api/v1 rewrites (e.g., http://api:4000 in Docker)" },
-    { "key": "TRUST_PROXY", "value": "false", "comment": "false, positive integer hop count (e.g., 1), or true (only if all reverse-proxy hops are trusted)" },
+    { "key": "TRUST_PROXY", "value": "false", "comment": "false, positive integer hop count (e.g., 1), or true (only when behind a trusted ingress that overwrites client IP headers)" },
+    { "key": "TRUST_PROXY_EDGE_HEADERS", "value": "false", "comment": "Keep false unless Next.js sits behind a verified ingress that strips/overwrites X-Forwarded-For/Forwarded/X-Real-IP" },
+    { "key": "HSTS_INCLUDE_SUBDOMAINS", "value": "false", "comment": "Opt-in only after confirming all subdomains support HTTPS" },
     { "key": "DATABASE_PRIMARY", "value": "{{PRIMARY_DB}}", "comment": "Primary database owning auth and theme tokens" },
     { "key": "AUTH_DEPLOYMENT_MODE", "value": "same-origin", "comment": "same-origin (via Next.js /api/* proxy) or cross-origin" },
     { "key": "APP_ORIGIN", "value": "http://localhost:3000" },
     { "key": "CORS_ORIGIN", "value": "http://localhost:3000" },
-    { "key": "SESSION_SECRET", "value": "{{SESSION_SECRET_DEV}}", "comment": "Development placeholder; replace with a 32+ byte random secret in production (placeholder rejected when NODE_ENV=production)" },
+    { "key": "SESSION_SECRET", "value": "{{SESSION_SECRET_DEV}}", "comment": "Development placeholder; in production/HTTPS generate 32+ random bytes (e.g., openssl rand -hex 32)" },
     { "key": "NEXT_PUBLIC_API_BASE", "value": "/api", "comment": "Use /api for same-origin proxy or https://api.example.com/api for cross-origin" }
   ]
 }

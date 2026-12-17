@@ -231,8 +231,13 @@ async function main() {
     // -----------------------------------------------------------------------
     // 1. npm pack + isolated npm install + verify zero catalog:/workspace:
     // -----------------------------------------------------------------------
-    console.log('\n[Phase 3.6] Packing CLI tarball & installing in isolated npm dir...');
-    const tgzName = execSyncChecked('npm', ['pack', '--pack-destination', workRoot], cliDir)
+    console.log('\n[Phase 3.6] Staging & packing CLI tarball & installing in isolated npm dir...');
+    await runCmdAsync('pnpm', ['--filter', 'create-web-starter', 'run', 'stage:npm'], repoRoot);
+    const tgzName = execSyncChecked(
+      'npm',
+      ['pack', path.join(cliDir, '.npm-publish'), '--pack-destination', workRoot],
+      workRoot
+    )
       .split(/\r?\n/)
       .pop()!
       .trim();
@@ -488,6 +493,10 @@ async function main() {
       });
       assert(adminLogin.status === 200, 'Admin login failed');
       const adminCookie = extractSetCookies(adminLogin);
+      const adminLoginJson = await readJsonRecord(adminLogin);
+      const rawAdminCsrf = getDataObj(adminLoginJson).csrfToken;
+      const adminCsrf = typeof rawAdminCsrf === 'string' ? rawAdminCsrf : '';
+      assert(adminCsrf.length > 0, 'Missing admin csrfToken from login response');
 
       const dupReg = await fetch('http://127.0.0.1:4101/api/v1/auth/register', {
         method: 'POST',
@@ -507,9 +516,17 @@ async function main() {
         `Expected 409 duplicate email in Postgres, got ${dupReg.status}`
       );
 
-      // Populate theme cache & session cache, verify Redis keys, verify cache invalidation on theme PATCH & logout
+      // Populate theme cache; confirm DB-authoritative sessions never write session:* into Redis
       await fetch('http://127.0.0.1:4101/api/v1/theme');
-      await fetch('http://127.0.0.1:4101/api/v1/auth/me', { headers: { Cookie: adminCookie } });
+      const meCheck = await fetch('http://127.0.0.1:4101/api/v1/auth/me', {
+        headers: { Cookie: adminCookie },
+      });
+      assert(meCheck.status === 200, 'Admin /auth/me failed');
+      assert(
+        meCheck.headers.get('cache-control')?.includes('no-store'),
+        'Expected no-store Cache-Control on /auth/me'
+      );
+      assert(meCheck.headers.get('x-powered-by') === null, 'Expected x-powered-by disabled on API');
       const redisKeys = execSyncChecked('docker', [
         'exec',
         'cws-it-redis',
@@ -518,7 +535,30 @@ async function main() {
         '*',
       ]);
       assert(redisKeys.includes('theme:active'), 'Redis theme cache missing');
-      assert(redisKeys.includes('session:'), 'Redis session cache missing');
+      assert(
+        !redisKeys.includes('session:'),
+        'Redis must NOT cache authoritative session validity'
+      );
+      assert(
+        !redisKeys.includes('admin-pg@example.com'),
+        'Redis rate-limit keys must NOT contain plaintext email addresses'
+      );
+
+      // Missing X-CSRF-Token in same-origin mode must fail 403
+      const missingCsrfThemeRes = await fetch('http://127.0.0.1:4101/api/v1/theme', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://127.0.0.1:3101',
+          'Sec-Fetch-Site': 'same-origin',
+          Cookie: adminCookie,
+        },
+        body: JSON.stringify({ activePreset: 'slate' }),
+      });
+      assert(
+        missingCsrfThemeRes.status === 403,
+        `Expected 403 for missing same-origin CSRF token, got ${missingCsrfThemeRes.status}`
+      );
 
       const patchThemeRes = await fetch('http://127.0.0.1:4101/api/v1/theme', {
         method: 'PATCH',
@@ -526,6 +566,7 @@ async function main() {
           'Content-Type': 'application/json',
           Origin: 'http://127.0.0.1:3101',
           'Sec-Fetch-Site': 'same-origin',
+          'X-CSRF-Token': adminCsrf,
           Cookie: adminCookie,
         },
         body: JSON.stringify({ activePreset: 'slate' }),
@@ -538,14 +579,16 @@ async function main() {
         themeAfterPatch.activePreset === 'slate',
         'Theme cache invalidation failed after PATCH'
       );
-      await fetch('http://127.0.0.1:4101/api/v1/theme/reset', {
+      const resetThemeRes = await fetch('http://127.0.0.1:4101/api/v1/theme/reset', {
         method: 'POST',
         headers: {
           Origin: 'http://127.0.0.1:3101',
           'Sec-Fetch-Site': 'same-origin',
+          'X-CSRF-Token': adminCsrf,
           Cookie: adminCookie,
         },
       });
+      assert(resetThemeRes.status === 200, 'Theme reset failed');
 
       const logoutReg = await fetch('http://127.0.0.1:4101/api/v1/auth/register', {
         method: 'POST',
@@ -560,10 +603,13 @@ async function main() {
           name: 'Inv',
         }),
       });
-      assert(logoutReg.status === 201, 'Register for logout cache invalidation failed');
+      assert(logoutReg.status === 201, 'Register for logout check failed');
       const invCookie = extractSetCookies(logoutReg);
-      await fetch('http://127.0.0.1:4101/api/v1/auth/me', { headers: { Cookie: invCookie } });
-      await fetch('http://127.0.0.1:4101/api/v1/auth/logout', {
+      const invJson = await readJsonRecord(logoutReg);
+      const rawInvCsrf = getDataObj(invJson).csrfToken;
+      const invCsrf = typeof rawInvCsrf === 'string' ? rawInvCsrf : '';
+
+      const logoutNoCsrf = await fetch('http://127.0.0.1:4101/api/v1/auth/logout', {
         method: 'POST',
         headers: {
           Origin: 'http://127.0.0.1:3101',
@@ -571,10 +617,22 @@ async function main() {
           Cookie: invCookie,
         },
       });
+      assert(logoutNoCsrf.status === 403, 'Expected 403 on same-origin logout without CSRF token');
+
+      const validLogout = await fetch('http://127.0.0.1:4101/api/v1/auth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'http://127.0.0.1:3101',
+          'Sec-Fetch-Site': 'same-origin',
+          'X-CSRF-Token': invCsrf,
+          Cookie: invCookie,
+        },
+      });
+      assert(validLogout.status === 200, 'Logout with valid CSRF token failed');
       assert(
         (await fetch('http://127.0.0.1:4101/api/v1/auth/me', { headers: { Cookie: invCookie } }))
           .status === 401,
-        'Logout must invalidate Redis session cache immediately'
+        'Logout must revoke session immediately'
       );
 
       // Stop Redis mid-run -> verify 503 fail-closed in production -> start Redis -> verify recovery & 429 rate limit
@@ -647,7 +705,27 @@ async function main() {
           path.join(expDir, 'apps/web/e2e/live-audit.spec.ts'),
           `import { expect, test } from '@playwright/test';
 
-test('Express+PG full auth, dashboard, live theme, WCAG, SSR zero-flash, logout E2E', async ({ page, request }) => {
+test('Express+PG full auth, dashboard, live theme, WCAG, CSP prod, SSR zero-flash, logout E2E', async ({ page, request }) => {
+  const cspViolations: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && msg.text().toLowerCase().includes('content security policy')) {
+      cspViolations.push(msg.text());
+    }
+  });
+
+  const loginRes = await request.get('http://127.0.0.1:3101/login');
+  const cspHeader = loginRes.headers()['content-security-policy'] ?? '';
+  expect(cspHeader).toContain("script-src 'self' 'nonce-");
+  const scriptSrcMatch = cspHeader.match(/script-src[^;]+/)?.[0] ?? '';
+  expect(scriptSrcMatch).not.toContain('unsafe-inline');
+  expect(loginRes.headers()['x-frame-options']).toBe('DENY');
+
+  const travRes = await request.get('http://127.0.0.1:3101/api/v1/%2e%2e/health');
+  expect([400, 404]).toContain(travRes.status());
+
+  const segTravRes = await request.get('http://127.0.0.1:3101/api/v1/auth%2f..%2fhealth');
+  expect(segTravRes.status()).toBe(400);
+
   await page.goto('http://127.0.0.1:3101/');
   await expect(page).toHaveURL(/\\/login/);
 
@@ -691,6 +769,8 @@ test('Express+PG full auth, dashboard, live theme, WCAG, SSR zero-flash, logout 
 
   await page.getByRole('button', { name: 'Reset defaults' }).click();
   await expect(page.getByText('Reset to Basis v1.0 defaults')).toBeVisible();
+
+  expect(cspViolations).toEqual([]);
 });
 `
         );
@@ -892,6 +972,9 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       });
       assert(reg.status === 201, 'Dual-DB PG register failed');
       const dualCookie = extractSetCookies(reg);
+      const regJson = await readJsonRecord(reg);
+      const rawDualCsrf = getDataObj(regJson).csrfToken;
+      const dualCsrf = typeof rawDualCsrf === 'string' ? rawDualCsrf : '';
 
       const noteCreate = await fetch('http://127.0.0.1:4103/api/v1/notes', {
         method: 'POST',
@@ -899,6 +982,7 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
           'Content-Type': 'application/json',
           Origin: 'http://127.0.0.1:3103',
           'Sec-Fetch-Site': 'same-origin',
+          'X-CSRF-Token': dualCsrf,
           Cookie: dualCookie,
         },
         body: JSON.stringify({ title: 'Mongo Note', content: 'Independent DB' }),
@@ -1000,6 +1084,9 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       });
       assert(regM.status === 201, 'Dual-DB Mongo register failed');
       const dualMCookie = extractSetCookies(regM);
+      const regMJson = await readJsonRecord(regM);
+      const rawDualMCsrf = getDataObj(regMJson).csrfToken;
+      const dualMCsrf = typeof rawDualMCsrf === 'string' ? rawDualMCsrf : '';
 
       const pgNote = await fetch('http://127.0.0.1:4104/api/v1/notes', {
         method: 'POST',
@@ -1007,6 +1094,7 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
           'Content-Type': 'application/json',
           Origin: 'http://127.0.0.1:3104',
           'Sec-Fetch-Site': 'same-origin',
+          'X-CSRF-Token': dualMCsrf,
           Cookie: dualMCookie,
         },
         body: JSON.stringify({ title: 'PG Secondary Note', content: 'No FK to PG User' }),
@@ -1173,6 +1261,18 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
         await waitFor(
           async () => (await fetch('http://127.0.0.1:3106/login')).status === 200,
           'Separate frontend Next.js SSR ready'
+        );
+
+        const proxyTrav = await fetch('http://127.0.0.1:3106/api/v1/auth%2f..%2fauth/me');
+        assert(
+          proxyTrav.status === 400,
+          `Expected 400 on Separate proxy traversal, got ${proxyTrav.status}`
+        );
+
+        const proxyLoginPage = await fetch('http://127.0.0.1:3106/login');
+        assert(
+          Boolean(proxyLoginPage.headers.get('content-security-policy')?.includes('nonce-')),
+          'Separate frontend must emit nonce-based CSP header'
         );
 
         const proxyReg = await fetch('http://127.0.0.1:3106/api/v1/auth/register', {

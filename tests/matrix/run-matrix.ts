@@ -127,6 +127,17 @@ async function assertExclusions(
     throw new Error(`${item.id}: compose.mjs missing strict .env check`);
   }
 
+  if (!docker.includes('127.0.0.1:${')) {
+    throw new Error(`${item.id}: docker-compose.yml must bind host ports to 127.0.0.1`);
+  }
+  const proxyFile =
+    item.structure === 'monorepo'
+      ? path.join(targetDir, 'apps/web/src/proxy.ts')
+      : path.join(targetDir, 'frontend/src/proxy.ts');
+  if (!(await exists(proxyFile))) {
+    throw new Error(`${item.id}: Next.js CSP proxy.ts missing at ${proxyFile}`);
+  }
+
   let apiPkgText = '';
   let dbDepsText = '';
   let backendEnvExample = '';

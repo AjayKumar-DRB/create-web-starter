@@ -159,7 +159,10 @@ function synthesizeCoreWiring(config: GeneratorConfig): string {
     `} from './ports.js';`,
     ...(config.redis
       ? [
-          `import { loadEnv } from '${config.projectScope}/config';`,
+          ...formatImportStatement(
+            ['isEffectiveProductionRuntime', 'loadEnv'],
+            `${config.projectScope}/config`
+          ),
           `import { ServiceUnavailableError } from './errors.js';`,
           `import { InMemoryRateLimiter } from './fallback.js';`,
         ]
@@ -192,7 +195,7 @@ function synthesizeCoreWiring(config: GeneratorConfig): string {
     lines.push('  const redis = getRedisClient();');
     lines.push('  const cache = new RedisCacheStore(redis);');
     lines.push('  const redisRateLimiter = new RedisRateLimiter(redis, {');
-    lines.push('    nodeEnv: env.NODE_ENV,');
+    lines.push("    nodeEnv: isEffectiveProductionRuntime(env) ? 'production' : env.NODE_ENV,");
     lines.push('    fallbackLimiter: new InMemoryRateLimiter(),');
     lines.push('  });');
     lines.push('  const rateLimiter: RateLimiter = {');
