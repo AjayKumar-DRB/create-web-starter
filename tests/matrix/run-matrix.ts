@@ -57,12 +57,18 @@ const MATRIX: MatrixCase[] = (() => {
   return cases;
 })();
 
-function runCmd(command: string, args: string[], cwd: string): Promise<void> {
+function runCmd(
+  command: string,
+  args: string[],
+  cwd: string,
+  extraEnv: Record<string, string> = {}
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       stdio: 'pipe',
       shell: process.platform === 'win32',
+      env: { ...process.env, ...extraEnv },
     });
     let output = '';
     child.stdout?.on('data', (d) => {
@@ -127,6 +133,17 @@ async function assertExclusions(
     throw new Error(`${item.id}: compose.mjs missing strict .env check`);
   }
 
+  if (!docker.includes('127.0.0.1:${')) {
+    throw new Error(`${item.id}: docker-compose.yml must bind host ports to 127.0.0.1`);
+  }
+  const proxyFile =
+    item.structure === 'monorepo'
+      ? path.join(targetDir, 'apps/web/src/proxy.ts')
+      : path.join(targetDir, 'frontend/src/proxy.ts');
+  if (!(await exists(proxyFile))) {
+    throw new Error(`${item.id}: Next.js CSP proxy.ts missing at ${proxyFile}`);
+  }
+
   let apiPkgText = '';
   let dbDepsText = '';
   let backendEnvExample = '';
@@ -138,6 +155,24 @@ async function assertExclusions(
     const dbPkg = await fs.readFile(path.join(targetDir, 'packages/database/package.json'), 'utf8');
     const apiPkg = await fs.readFile(path.join(targetDir, 'apps/api/package.json'), 'utf8');
     const rootEnv = await fs.readFile(path.join(targetDir, '.env.example'), 'utf8');
+    const rootWorkspace = await fs.readFile(path.join(targetDir, 'pnpm-workspace.yaml'), 'utf8');
+
+    if (!rootWorkspace.includes('allowBuilds:') || !rootWorkspace.includes('  esbuild: true')) {
+      throw new Error(`${item.id}: root pnpm-workspace.yaml missing allowBuilds esbuild: true`);
+    }
+    if (item.database !== 'mongodb') {
+      if (
+        !rootWorkspace.includes("  '@prisma/engines': true") ||
+        !rootWorkspace.includes('  prisma: true')
+      ) {
+        throw new Error(`${item.id}: root pnpm-workspace.yaml missing Prisma allowBuilds entries`);
+      }
+    } else if (
+      rootWorkspace.includes('@prisma/engines') ||
+      rootWorkspace.includes('  prisma: true')
+    ) {
+      throw new Error(`${item.id}: MongoDB-only workspace leaked Prisma allowBuilds entries`);
+    }
 
     if (!rootPkg.includes('"packageManager": "pnpm@11.29.1"')) {
       throw new Error(`${item.id}: root package.json missing pnpm@11.29.1 pin`);
@@ -167,6 +202,40 @@ async function assertExclusions(
     const bePkg = await fs.readFile(path.join(targetDir, 'backend/package.json'), 'utf8');
     const feEnv = await fs.readFile(path.join(targetDir, 'frontend/.env.example'), 'utf8');
     const beEnv = await fs.readFile(path.join(targetDir, 'backend/.env.example'), 'utf8');
+    const feWorkspace = await fs.readFile(
+      path.join(targetDir, 'frontend/pnpm-workspace.yaml'),
+      'utf8'
+    );
+    const beWorkspace = await fs.readFile(
+      path.join(targetDir, 'backend/pnpm-workspace.yaml'),
+      'utf8'
+    );
+
+    if (
+      feWorkspace.includes('packages:') ||
+      !feWorkspace.includes('allowBuilds:') ||
+      !feWorkspace.includes('  esbuild: true') ||
+      feWorkspace.includes('prisma')
+    ) {
+      throw new Error(`${item.id}: invalid standalone frontend/pnpm-workspace.yaml`);
+    }
+    if (
+      beWorkspace.includes('packages:') ||
+      !beWorkspace.includes('allowBuilds:') ||
+      !beWorkspace.includes('  esbuild: true')
+    ) {
+      throw new Error(`${item.id}: invalid standalone backend/pnpm-workspace.yaml`);
+    }
+    if (item.database !== 'mongodb') {
+      if (
+        !beWorkspace.includes("  '@prisma/engines': true") ||
+        !beWorkspace.includes('  prisma: true')
+      ) {
+        throw new Error(`${item.id}: backend/pnpm-workspace.yaml missing Prisma allowBuilds`);
+      }
+    } else if (beWorkspace.includes('@prisma/engines') || beWorkspace.includes('  prisma: true')) {
+      throw new Error(`${item.id}: MongoDB-only backend/pnpm-workspace.yaml leaked Prisma`);
+    }
 
     for (const [label, pkg] of [
       ['frontend/package.json', fePkg],
@@ -314,7 +383,9 @@ async function main() {
 
       if (runFullBuild) {
         if (item.structure === 'monorepo') {
-          await runCmd('pnpm', ['install'], targetDir);
+          await runCmd('pnpm', ['--config.ignore-scripts=false', 'install'], targetDir, {
+            CI: 'true',
+          });
           await runCmd('pnpm', ['build'], targetDir);
           await runCmd('vp', ['check'], targetDir);
           await runCmd('pnpm', ['test'], targetDir);
@@ -322,7 +393,9 @@ async function main() {
           const beDir = path.join(targetDir, 'backend');
           const feDir = path.join(targetDir, 'frontend');
 
-          await runCmd('pnpm', ['install'], beDir);
+          await runCmd('pnpm', ['--config.ignore-scripts=false', 'install'], beDir, {
+            CI: 'true',
+          });
           if (!(await exists(path.join(beDir, 'pnpm-lock.yaml')))) {
             throw new Error(`${item.id}: backend/pnpm-lock.yaml not generated`);
           }
@@ -330,7 +403,9 @@ async function main() {
           await runCmd('vp', ['check'], beDir);
           await runCmd('pnpm', ['test'], beDir);
 
-          await runCmd('pnpm', ['install'], feDir);
+          await runCmd('pnpm', ['--config.ignore-scripts=false', 'install'], feDir, {
+            CI: 'true',
+          });
           if (!(await exists(path.join(feDir, 'pnpm-lock.yaml')))) {
             throw new Error(`${item.id}: frontend/pnpm-lock.yaml not generated`);
           }

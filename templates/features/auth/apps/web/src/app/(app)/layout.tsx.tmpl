@@ -1,98 +1,24 @@
-'use client';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import type { ReactNode } from 'react';
+import { AppShellClient } from '@/components/auth/app-shell-client';
+import { SESSION_COOKIE_NAME } from '@/lib/session-cookie';
 
-import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, type ReactNode } from 'react';
-import { Badge, Button } from '@/components/ui/primitives';
-import { useAuth } from '@/providers/auth-provider';
-import { useTheme } from '@/providers/theme-provider';
+export default async function ProtectedAppLayout({ children }: { children: ReactNode }) {
+  // UX/navigation pre-check only (for same-origin deployments where ws_session is readable by Next.js):
+  // avoids flashing protected shell chrome when no session cookie is present.
+  // Actual session validity and RBAC authorization remain server-enforced against the primary database.
+  const isCrossOriginApi =
+    process.env.AUTH_DEPLOYMENT_MODE === 'cross-origin' ||
+    Boolean(process.env.NEXT_PUBLIC_API_BASE?.startsWith('http://')) ||
+    Boolean(process.env.NEXT_PUBLIC_API_BASE?.startsWith('https://'));
 
-export default function AppShellLayout({ children }: { children: ReactNode }) {
-  const { user, loading, logout } = useAuth();
-  const { resolvedMode, setMode } = useTheme();
-  const router = useRouter();
-  const pathname = usePathname();
-
-  useEffect(() => {
-    if (!loading && !user) {
-      router.replace('/login');
+  if (!isCrossOriginApi) {
+    const cookieStore = await cookies();
+    if (!cookieStore.get(SESSION_COOKIE_NAME)?.value) {
+      redirect('/login');
     }
-  }, [loading, user, router]);
-
-  if (loading || !user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center font-mono text-xs opacity-60">
-        Verifying session...
-      </div>
-    );
   }
 
-  return (
-    <div className="min-h-screen flex flex-col">
-      <header className="border-b border-border bg-background">
-        <div
-          className="mx-auto flex items-center justify-between gap-4 px-6 py-3"
-          style={{ maxWidth: 'var(--ds-container-width)' }}
-        >
-          <div className="flex items-center gap-6">
-            <Link href="/dashboard" className="font-medium tracking-tight">
-              {{PROJECT_NAME}}
-            </Link>
-            <nav className="flex items-center gap-4 text-sm">
-              <Link
-                href="/dashboard"
-                className={
-                  pathname === '/dashboard'
-                    ? 'font-medium text-primary'
-                    : 'opacity-70 hover:opacity-100'
-                }
-              >
-                Dashboard
-              </Link>
-              <Link
-                href="/settings/appearance"
-                className={
-                  pathname === '/settings/appearance'
-                    ? 'font-medium text-primary'
-                    : 'opacity-70 hover:opacity-100'
-                }
-              >
-                Appearance
-              </Link>
-            </nav>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <Badge>{user.role}</Badge>
-            <Button
-              variant="outline"
-              size="sm"
-              type="button"
-              onClick={() => setMode(resolvedMode === 'dark' ? 'light' : 'dark')}
-            >
-              {resolvedMode === 'dark' ? 'Light mode' : 'Dark mode'}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              type="button"
-              onClick={async () => {
-                await logout();
-                router.push('/login');
-              }}
-            >
-              Logout
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      <main
-        className="mx-auto w-full flex-1 px-6 py-8"
-        style={{ maxWidth: 'var(--ds-container-width)' }}
-      >
-        {children}
-      </main>
-    </div>
-  );
+  return <AppShellClient>{children}</AppShellClient>;
 }

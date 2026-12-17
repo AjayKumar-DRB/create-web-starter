@@ -4,6 +4,8 @@ import {
   type AuthService,
   CSRF_HEADER_NAME,
   SESSION_COOKIE_NAME,
+  TRUSTED_PROXY_SECRET_HEADER,
+  extractTrustedClientIp,
   getClearSessionCookieOptions,
   getSessionCookieOptions,
   performVerifiedLogout,
@@ -26,8 +28,12 @@ export function createAuthRouter(authService: AuthService, env: AppEnv): Router 
 
   router.post('/register', validateBody(RegisterSchema), async (req, res) => {
     const body = req.body as RegisterInput;
+    const clientIp = extractTrustedClientIp(env, {
+      ip: req.ip,
+      trustedProxySecretHeader: req.get(TRUSTED_PROXY_SECRET_HEADER),
+    });
     const result = await authService.register(body, {
-      ipAddress: req.ip,
+      ...clientIp,
       userAgent: req.get('user-agent'),
     });
 
@@ -45,8 +51,12 @@ export function createAuthRouter(authService: AuthService, env: AppEnv): Router 
 
   router.post('/login', validateBody(LoginSchema), async (req, res) => {
     const body = req.body as LoginInput;
+    const clientIp = extractTrustedClientIp(env, {
+      ip: req.ip,
+      trustedProxySecretHeader: req.get(TRUSTED_PROXY_SECRET_HEADER),
+    });
     const result = await authService.login(body, {
-      ipAddress: req.ip,
+      ...clientIp,
       userAgent: req.get('user-agent'),
     });
 

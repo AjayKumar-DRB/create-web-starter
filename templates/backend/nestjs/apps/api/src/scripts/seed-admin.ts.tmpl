@@ -114,8 +114,10 @@ export async function runSeedAdmin(options: SeedAdminRunOptions = {}): Promise<S
     const authService = new AuthService(
       container.userRepo,
       container.sessionRepo,
-      container.cache,
-      container.rateLimiter
+      container.rateLimiter,
+      {
+        rateLimitSecret: env.SESSION_SECRET ?? 'seed-admin-cli-unused-secret-value',
+      }
     );
     const admin = await authService.createSeedAdmin({ email, password: adminPassword, name });
     log(`Admin ready: ${admin.email} (${admin.role})`);

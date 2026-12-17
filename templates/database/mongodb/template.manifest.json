@@ -34,7 +34,7 @@
     {
       "serviceName": "mongodb",
       "volumeName": "mongo_data",
-      "yaml": "  mongodb:\n    image: mongo:8\n    restart: unless-stopped\n    ports:\n      - '${MONGODB_PORT:-{{MONGODB_PORT}}}:27017'\n    volumes:\n      - mongo_data:/data/db\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  mongodb:\n    image: mongo:8\n    restart: unless-stopped\n    ports:\n      - '127.0.0.1:${MONGODB_PORT:-{{MONGODB_PORT}}}:27017'\n    volumes:\n      - mongo_data:/data/db\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

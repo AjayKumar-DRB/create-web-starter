@@ -53,7 +53,7 @@ describe('config environment parsing', () => {
     expect(getApiInternalUrl({ API_INTERNAL_URL: 'http://api:4000/' })).toBe('http://api:4000');
   });
 
-  it('enforces strong non-placeholder SESSION_SECRET in production', () => {
+  it('enforces strong non-placeholder 32+ char SESSION_SECRET in production and HTTPS modes', () => {
     expect(() => loadEnv({ NODE_ENV: 'production' })).toThrow(/SESSION_SECRET is required/);
     expect(() => loadEnv({ NODE_ENV: 'production', SESSION_SECRET: '   ' })).toThrow(
       /SESSION_SECRET is required/
@@ -67,27 +67,69 @@ describe('config environment parsing', () => {
     expect(() =>
       loadEnv({ NODE_ENV: 'production', SESSION_SECRET: DEV_DEFAULT_SESSION_SECRET })
     ).toThrow(/placeholder|default/);
+    expect(() => loadEnv({ NODE_ENV: 'production', SESSION_SECRET: 'a'.repeat(32) })).toThrow(
+      /placeholder|trivial|repeated/
+    );
+
+    // HTTPS origins enforce production secret policy even if NODE_ENV is omitted
+    expect(() =>
+      loadEnv({ APP_ORIGIN: 'https://saas.example.com', CORS_ORIGIN: 'https://saas.example.com' })
+    ).toThrow(/SESSION_SECRET is required/);
+    expect(() =>
+      loadEnv({
+        APP_ORIGIN: 'http://localhost:3000',
+        CORS_ORIGIN: 'https://app.example.com',
+      })
+    ).toThrow(/SESSION_SECRET is required/);
 
     let shortErr = '';
     try {
-      loadEnv({ NODE_ENV: 'production', SESSION_SECRET: 'short-secret' });
+      loadEnv({ NODE_ENV: 'production', SESSION_SECRET: 'short-24-char-secret-abc' });
     } catch (err) {
       shortErr = err instanceof Error ? err.message : String(err);
     }
-    expect(shortErr).toContain('at least 16 characters');
-    expect(shortErr).not.toContain('short-secret');
+    expect(shortErr).toContain('at least 32 characters');
+    expect(shortErr).not.toContain('short-24-char-secret-abc');
 
     const validProd = loadEnv({
       NODE_ENV: 'production',
       SESSION_SECRET: 'prod-strong-random-session-secret-0123456789',
     });
     expect(validProd.NODE_ENV).toBe('production');
+    expect(validProd.HSTS_INCLUDE_SUBDOMAINS).toBe(false);
 
     const devEnv = loadEnv({ NODE_ENV: 'development' });
     expect(devEnv.SESSION_SECRET).toBe(DEV_DEFAULT_SESSION_SECRET);
 
     const testEnv = loadEnv({ NODE_ENV: 'test' });
     expect(testEnv.SESSION_SECRET).toBe(DEV_DEFAULT_SESSION_SECRET);
+  });
+
+  it('validates CORS_ORIGIN entries, HSTS opt-in, and optional HMAC/proxy secret lengths', () => {
+    expect(() => loadEnv({ CORS_ORIGIN: 'localhost:3000' })).toThrow(/http:\/\/ or https/);
+    expect(() => loadEnv({ CORS_ORIGIN: '*' })).toThrow(/not a valid URL/);
+    expect(() => loadEnv({ CORS_ORIGIN: 'ftp://files.example.com' })).toThrow(/http:\/\/ or https/);
+    expect(() => loadEnv({ CORS_ORIGIN: '   ' })).toThrow(/at least one valid/);
+
+    expect(() => loadEnv({ TRUSTED_PROXY_SECRET: 'too-short' })).toThrow(/at least 32 characters/);
+    expect(() => loadEnv({ RATE_LIMIT_HMAC_SECRET: 'too-short' })).toThrow(
+      /at least 32 characters/
+    );
+    expect(() => loadEnv({ HSTS_INCLUDE_SUBDOMAINS: 'maybe' })).toThrow(
+      /HSTS_INCLUDE_SUBDOMAINS must be true or false/
+    );
+
+    const parsed = loadEnv({
+      NODE_ENV: 'production',
+      APP_ORIGIN: 'https://app.example.com',
+      CORS_ORIGIN: 'https://app.example.com, https://admin.example.com/',
+      HSTS_INCLUDE_SUBDOMAINS: 'true',
+      TRUSTED_PROXY_SECRET: '0123456789abcdef0123456789abcdef',
+      RATE_LIMIT_HMAC_SECRET: 'fedcba9876543210fedcba9876543210',
+      SESSION_SECRET: 'prod-strong-random-session-secret-0123456789',
+    });
+    expect(parsed.HSTS_INCLUDE_SUBDOMAINS).toBe(true);
+    expect(parsed.TRUSTED_PROXY_SECRET).toBe('0123456789abcdef0123456789abcdef');
   });
 
   it('loads workspace root .env from nested directories without escaping or overwriting shell env', () => {

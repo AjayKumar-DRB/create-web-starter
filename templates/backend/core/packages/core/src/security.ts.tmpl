@@ -1,10 +1,78 @@
 import crypto from 'node:crypto';
 import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
-import { getTrustedOrigins } from '{{PROJECT_SCOPE}}/config';
+import { getTrustedOrigins, isEffectiveProductionRuntime } from '{{PROJECT_SCOPE}}/config';
 import { ForbiddenError, UnauthorizedError } from './errors.js';
 
 export const SESSION_COOKIE_NAME = 'ws_session';
 export const CSRF_HEADER_NAME = 'x-csrf-token';
+export const TRUSTED_PROXY_SECRET_HEADER = 'x-trusted-proxy-secret';
+
+export function isLoopbackAddress(ip: string | undefined): boolean {
+  if (!ip) return true;
+  const trimmed = ip.trim().toLowerCase();
+  if (!trimmed) return true;
+  const bare = trimmed.startsWith('::ffff:') ? trimmed.slice('::ffff:'.length) : trimmed;
+  return bare === '127.0.0.1' || bare === '::1' || bare === 'localhost';
+}
+
+export function extractTrustedClientIp(
+  env: Pick<AppEnv, 'TRUST_PROXY' | 'TRUSTED_PROXY_SECRET'>,
+  reqInfo: {
+    ip?: string;
+    trustedProxySecretHeader?: string;
+  }
+): { ipAddress?: string; trustedClientIp: boolean } {
+  const candidate = reqInfo.ip?.trim();
+  if (!candidate || isLoopbackAddress(candidate)) {
+    return { ipAddress: undefined, trustedClientIp: false };
+  }
+
+  if (env.TRUST_PROXY === false) {
+    return { ipAddress: candidate, trustedClientIp: true };
+  }
+
+  if (env.TRUSTED_PROXY_SECRET) {
+    const actual = reqInfo.trustedProxySecretHeader ?? '';
+    const expectedBuf = Buffer.from(env.TRUSTED_PROXY_SECRET, 'utf8');
+    const actualBuf = Buffer.from(actual, 'utf8');
+    if (
+      expectedBuf.length !== actualBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, actualBuf)
+    ) {
+      return { ipAddress: undefined, trustedClientIp: false };
+    }
+  }
+
+  return { ipAddress: candidate, trustedClientIp: true };
+}
+
+export function getBackendHelmetOptions(env: AppEnv) {
+  const httpsProd = isEffectiveProductionRuntime(env);
+  return {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+      },
+    },
+    frameguard: { action: 'deny' as const },
+    noSniff: true,
+    referrerPolicy: { policy: 'no-referrer' as const },
+    crossOriginResourcePolicy: {
+      policy: (env.AUTH_DEPLOYMENT_MODE === 'cross-origin' ? 'cross-origin' : 'same-origin') as
+        | 'cross-origin'
+        | 'same-origin',
+    },
+    hsts: httpsProd
+      ? {
+          maxAge: 31536000,
+          includeSubDomains: env.HSTS_INCLUDE_SUBDOMAINS,
+        }
+      : false,
+  };
+}
 
 export interface CookieOptions {
   httpOnly: boolean;
@@ -111,7 +179,7 @@ export function getClearSessionCookieOptions(env: AppEnv): Omit<CookieOptions, '
 }
 
 export async function performVerifiedLogout(
-  env: AppEnv,
+  _env: AppEnv,
   rawToken: string | undefined,
   csrfHeader: string | undefined,
   auth: {
@@ -134,9 +202,9 @@ export async function performVerifiedLogout(
     throw err;
   }
 
-  if (env.AUTH_DEPLOYMENT_MODE === 'cross-origin' || csrfHeader !== undefined) {
-    verifyCsrfTokenConstantTime(session.csrfToken, csrfHeader);
-  }
+  // Always enforce session-bound X-CSRF-Token when logging out an active session
+  // in both same-origin and cross-origin deployment modes.
+  verifyCsrfTokenConstantTime(session.csrfToken, csrfHeader);
 
   await auth.logout(rawToken);
 }

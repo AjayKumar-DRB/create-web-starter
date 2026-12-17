@@ -6,16 +6,20 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   generator-checks:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         node-version: ['22.24.0', '24.24.0', '26.15.0']
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
@@ -33,9 +37,9 @@ jobs:
       matrix:
         structure: ['monorepo', 'separate']
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.24.0'
           cache: pnpm
@@ -44,30 +48,50 @@ jobs:
       - run: pnpm build
       - run: pnpm exec tsx tests/matrix/run-matrix.ts --structure=${{ matrix.structure }} --full
 
-  npm-pack-linux:
+  docker-integration-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.24.0'
           cache: pnpm
       - run: npm install -g vite-plus
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Pack and verify Monorepo + Separate apps from npm tarball on Linux
+      - name: Run live Docker, Playwright, and tarball verification
+        run: pnpm exec tsx tests/integration/docker-verify.ts
+      - name: Clean up isolated Docker resources
+        if: always()
         run: |
-          TMP=$(mktemp -d)
-          (cd packages/cli && npm pack --pack-destination "$TMP")
-          cd "$TMP"
+          docker rm -f cws-it-pg cws-it-mongo cws-it-redis >/dev/null 2>&1 || true
+
+  npm-pack-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.24.0'
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Stage, pack, and verify Monorepo + Separate apps from npm tarball on Linux
+        run: |
+          SMOKE_DIR=$(mktemp -d)
+          pnpm --filter create-web-starter run stage:npm
+          npm pack ./packages/cli/.npm-publish --pack-destination "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
           npm init -y
-          npm install "$TMP"/create-web-starter-*.tgz
+          npm install "$SMOKE_DIR"/create-web-starter-*.tgz
           ./node_modules/.bin/create-web-starter --help
           VER=$(./node_modules/.bin/create-web-starter --version)
           echo "CLI version: $VER"
-          if grep -q '"catalog:"' node_modules/create-web-starter/package.json; then
-            echo "Found unresolved catalog: dependency in packed package.json"
+          if grep -Eq '"(catalog|workspace):' node_modules/create-web-starter/package.json; then
+            echo "Found unresolved catalog/workspace dependency in packed package.json"
             exit 1
           fi
 
@@ -82,12 +106,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ['windows-latest', 'macos-latest']
+        os: ['windows-latest', 'macos-15']
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.24.0'
           cache: pnpm
@@ -96,14 +120,15 @@ jobs:
       - run: pnpm build
       - run: vp check
       - run: pnpm test
-      - name: Smoke test Monorepo + Separate from npm tarball
+      - name: Smoke test Monorepo + Separate from staged npm tarball
         shell: bash
         run: |
-          TMP=$(mktemp -d)
-          (cd packages/cli && npm pack --pack-destination "$TMP")
-          cd "$TMP"
+          SMOKE_DIR=$(node -e "const fs=require('node:fs'),os=require('node:os'),path=require('node:path');console.log(fs.mkdtempSync(path.join(os.tmpdir(),'cws-smoke-')).split(path.sep).join('/'))")
+          pnpm --filter create-web-starter run stage:npm
+          npm pack ./packages/cli/.npm-publish --pack-destination "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
           npm init -y
-          npm install "$TMP"/create-web-starter-*.tgz
+          npm install "$SMOKE_DIR"/create-web-starter-*.tgz
           ./node_modules/.bin/create-web-starter mono-os -b express -d postgres --no-redis --no-install
           (cd mono-os && pnpm install && pnpm build && vp check && pnpm test)
           ./node_modules/.bin/create-web-starter sep-os --structure separate -b nestjs -d postgres --postgres-port 5435 --no-redis --no-install

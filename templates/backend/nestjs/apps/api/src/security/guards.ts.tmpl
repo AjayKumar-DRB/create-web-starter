@@ -53,10 +53,7 @@ export class CsrfAndOriginGuard implements CanActivate {
 
 @Injectable()
 export class SessionAuthGuard implements CanActivate {
-  constructor(
-    @Inject(TOKENS.AUTH_SERVICE) private readonly authService: AuthService,
-    @Inject(TOKENS.APP_ENV) private readonly env: AppEnv
-  ) {}
+  constructor(@Inject(TOKENS.AUTH_SERVICE) private readonly authService: AuthService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<NestAuthenticatedRequest>();
@@ -66,10 +63,7 @@ export class SessionAuthGuard implements CanActivate {
     req.auth = session;
 
     const method = req.method.toUpperCase();
-    if (
-      this.env.AUTH_DEPLOYMENT_MODE === 'cross-origin' &&
-      !['GET', 'HEAD', 'OPTIONS'].includes(method)
-    ) {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       verifyCsrfTokenConstantTime(session.csrfToken, req.get(CSRF_HEADER_NAME));
     }
     return true;

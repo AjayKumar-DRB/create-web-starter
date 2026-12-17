@@ -1,4 +1,4 @@
-import type { PackageDelta } from '@web-starter/schemas';
+import type { GeneratorConfig, PackageDelta } from '@web-starter/schemas';
 
 export interface PackageJsonLike {
   name?: string;
@@ -122,12 +122,46 @@ export function resolveCatalogDependencies(
   return sortRecord(resolved);
 }
 
-export function buildWorkspaceYaml(catalog: Record<string, string>): string {
+function formatYamlKey(pkg: string): string {
+  return pkg.startsWith('@') || pkg.includes('/') ? `'${pkg}'` : pkg;
+}
+
+export function resolveAllowedBuildPackages(
+  config: Pick<GeneratorConfig, 'hasPostgres'>,
+  role: 'monorepo' | 'frontend' | 'backend'
+): string[] {
+  if (role === 'frontend') {
+    return ['esbuild'];
+  }
+  return config.hasPostgres ? ['@prisma/engines', 'esbuild', 'prisma'] : ['esbuild'];
+}
+
+export function buildAllowBuildsLines(allowedBuilds: readonly string[]): string[] {
+  if (allowedBuilds.length === 0) return [];
+  const uniqueSorted = Array.from(new Set(allowedBuilds)).toSorted();
+  const lines = ['allowBuilds:'];
+  for (const pkg of uniqueSorted) {
+    lines.push(`  ${formatYamlKey(pkg)}: true`);
+  }
+  return lines;
+}
+
+export function buildStandaloneAllowBuildsYaml(allowedBuilds: readonly string[]): string {
+  return `${buildAllowBuildsLines(allowedBuilds).join('\n')}\n`;
+}
+
+export function buildWorkspaceYaml(
+  catalog: Record<string, string>,
+  allowedBuilds: readonly string[] = []
+): string {
   const lines = ['packages:', "  - 'apps/*'", "  - 'packages/*'", '', 'catalog:'];
   for (const pkg of Object.keys(catalog).toSorted()) {
     const version = catalog[pkg];
-    const key = pkg.startsWith('@') || pkg.includes('/') ? `'${pkg}'` : pkg;
-    lines.push(`  ${key}: ${version}`);
+    lines.push(`  ${formatYamlKey(pkg)}: ${version}`);
+  }
+  const allowBuildsLines = buildAllowBuildsLines(allowedBuilds);
+  if (allowBuildsLines.length > 0) {
+    lines.push('', ...allowBuildsLines);
   }
   lines.push('');
   return lines.join('\n');
