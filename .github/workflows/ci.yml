@@ -81,12 +81,12 @@ jobs:
       - run: pnpm build
       - name: Stage, pack, and verify Monorepo + Separate apps from npm tarball on Linux
         run: |
-          TMP=$(mktemp -d)
+          SMOKE_DIR=$(mktemp -d)
           pnpm --filter create-web-starter run stage:npm
-          npm pack ./packages/cli/.npm-publish --pack-destination "$TMP"
-          cd "$TMP"
+          npm pack ./packages/cli/.npm-publish --pack-destination "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
           npm init -y
-          npm install "$TMP"/create-web-starter-*.tgz
+          npm install "$SMOKE_DIR"/create-web-starter-*.tgz
           ./node_modules/.bin/create-web-starter --help
           VER=$(./node_modules/.bin/create-web-starter --version)
           echo "CLI version: $VER"
@@ -123,12 +123,12 @@ jobs:
       - name: Smoke test Monorepo + Separate from staged npm tarball
         shell: bash
         run: |
-          TMP=$(mktemp -d)
+          SMOKE_DIR=$(node -e "const fs=require('node:fs'),os=require('node:os'),path=require('node:path');console.log(fs.mkdtempSync(path.join(os.tmpdir(),'cws-smoke-')).split(path.sep).join('/'))")
           pnpm --filter create-web-starter run stage:npm
-          npm pack ./packages/cli/.npm-publish --pack-destination "$TMP"
-          cd "$TMP"
+          npm pack ./packages/cli/.npm-publish --pack-destination "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
           npm init -y
-          npm install "$TMP"/create-web-starter-*.tgz
+          npm install "$SMOKE_DIR"/create-web-starter-*.tgz
           ./node_modules/.bin/create-web-starter mono-os -b express -d postgres --no-redis --no-install
           (cd mono-os && pnpm install && pnpm build && vp check && pnpm test)
           ./node_modules/.bin/create-web-starter sep-os --structure separate -b nestjs -d postgres --postgres-port 5435 --no-redis --no-install
