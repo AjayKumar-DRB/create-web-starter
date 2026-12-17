@@ -1,6 +1,6 @@
 {
   "name": "create-web-starter",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Modular full-stack web application generator (Next.js, Express/NestJS, PostgreSQL/MongoDB, Redis, Tailwind CSS v4).",
   "keywords": [
     "boilerplate",

@@ -135,7 +135,7 @@ function readCliVersion(): string {
   } catch {
     // Fallback if package.json is unavailable
   }
-  return '0.1.2';
+  return '0.1.3';
 }
 
 const main = defineCommand({
