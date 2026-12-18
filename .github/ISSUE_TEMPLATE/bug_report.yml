@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug in the create-web-starter CLI, templates, or generated project setup.
+title: '[Bug]: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please complete the environment and configuration details below. Never paste real passwords, tokens, connection secrets, or private `.env` values.
+  - type: input
+    id: cli-version
+    attributes:
+      label: create-web-starter version
+      description: Output of `npx create-web-starter --version`
+      placeholder: '0.1.3'
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: OS, Node.js, and pnpm versions
+      description: Output of `node -v`, `pnpm -v`, and your OS
+      placeholder: 'Windows 11 / Ubuntu 24.04, Node v24.24.0, pnpm 11.29.1'
+    validations:
+      required: true
+  - type: dropdown
+    id: structure
+    attributes:
+      label: Project structure
+      options:
+        - monorepo
+        - separate
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Exact CLI command or prompt choices
+      placeholder: 'npx create-web-starter@latest my-app --structure monorepo -b express -d postgres --no-redis'
+    validations:
+      required: true
+  - type: textarea
+    id: actual-vs-expected
+    attributes:
+      label: What happened vs. what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted command output / logs
+      description: Remove any credentials or secrets before submitting.
+      render: shell

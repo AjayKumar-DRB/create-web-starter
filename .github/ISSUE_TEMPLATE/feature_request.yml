@@ -1,0 +1,27 @@
+name: Feature Request
+description: Propose a focused improvement to the create-web-starter CLI or foundation templates.
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `create-web-starter` focuses on reusable full-stack foundation infrastructure rather than product-specific business modules.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or developer workflow gap
+      description: What repetitive foundation setup problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed CLI or template behavior
+      description: Describe options, generated files, and Monorepo/Separate considerations.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

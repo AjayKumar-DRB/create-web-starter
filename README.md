@@ -4,7 +4,7 @@
 [![license](https://img.shields.io/npm/l/create-web-starter)](./LICENSE)
 [![CI](https://github.com/AjayKumar-DRB/create-web-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/AjayKumar-DRB/create-web-starter/actions/workflows/ci.yml)
 
-**Create your SaaS foundation in minutes, not days.**
+**Generate your SaaS foundation. Build your product on top of it.**
 
 `create-web-starter` scaffolds a modular, full-stack TypeScript web application foundation via an interactive or flag-driven CLI. It eliminates days of repetitive setup—authentication, database connections, environment validation, API contracts, theme configuration, testing harnesses, and Docker development services—so human engineers and AI coding agents can move straight to product features.
 
@@ -211,11 +211,29 @@ npx create-web-starter my-saas \
 
 Generated applications keep explicit module boundaries—shared `@<project>/validation` Zod schemas, cleanly separated database ownership, framework-agnostic core services, and uniform `check`/`build`/`test` commands—so AI coding assistants can navigate and extend features with minimal context drift.
 
-A dedicated **`create-web-starter` Agent Skill** is not yet available in this repository. Once published, it will guide AI agents through stack selection, scaffolding, and post-generation conventions, and its installation instructions will be linked here.
+This repository also ships a reusable [Open Agent Skill](./skills/create-web-starter/SKILL.md) (`create-web-starter`) for **Codex**, **Claude Code**, and **GitHub Copilot**. It teaches agents when to scaffold a fresh foundation (and when _not_ to hijack edits in an existing app), enforces explicit user approval before writing files, installing dependencies, or starting Docker/database commands, and documents exact CLI flags and Monorepo vs. Separate workflows.
+
+- **Canonical skill source:** [`skills/create-web-starter/`](./skills/create-web-starter/SKILL.md)
+- **Synced project mirrors:** `.agents/skills/create-web-starter/` (Codex / universal), `.claude/skills/create-web-starter/` (Claude Code), and `.github/skills/create-web-starter/` (GitHub Copilot), kept deterministic via `node scripts/sync-skills.mjs --sync` and verified with `--check`.
+- **Contributor rules vs. user Skill:** [AGENTS.md](./AGENTS.md) guides contributors developing _this generator repository_; `skills/create-web-starter/` teaches agents how to scaffold and bootstrap _new end-user projects_.
+- **Prompt test suite:** [agent-test-prompts.md](./skills/create-web-starter/references/agent-test-prompts.md)
+- **Public launch checklist:** [docs/PUBLIC_LAUNCH_CHECKLIST.md](./docs/PUBLIC_LAUNCH_CHECKLIST.md)
+
+Install the skill in another project using the [Skills CLI](https://skills.sh/) (verified locally against `skills@1.11.0`):
+
+```bash
+# Install create-web-starter interactively
+npx skills add AjayKumar-DRB/create-web-starter --skill create-web-starter
+
+# Target Codex, Claude Code, and GitHub Copilot non-interactively at project scope
+npx skills add AjayKumar-DRB/create-web-starter --skill create-web-starter --agent codex claude-code github-copilot -y
+```
+
+> Both `codex` and `github-copilot` resolve to `.agents/skills/create-web-starter` when installed with `skills@1.11.0`, while `claude-code` installs to `.claude/skills/create-web-starter` (or use `--copy` for physical copies; see the manual folder paths in [`SKILL.md`](./skills/create-web-starter/SKILL.md)).
 
 ## Project Status and Contribution
 
-- **Generator Repository Checks:** Run `pnpm install`, `pnpm build`, `vp check`, `pnpm test`, and `pnpm test:matrix` when contributing to `packages/` or `templates/`.
+- **Generator Repository Checks:** See [CONTRIBUTING.md](./CONTRIBUTING.md) and run `pnpm install`, `pnpm build`, `vp check`, `pnpm test`, `node scripts/sync-skills.mjs --check`, and `pnpm test:matrix` when contributing to `packages/`, `templates/`, or `skills/`.
 - **License:** [MIT](./LICENSE) — Copyright (c) 2026 Ajay Kumar.
+- **Code of Conduct & Security:** Follow [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Never open public issues for suspected security vulnerabilities—report them privately via [SECURITY.md](./SECURITY.md) / [GitHub Security Advisories](https://github.com/AjayKumar-DRB/create-web-starter/security/advisories/new).
 - **Feedback & Support:** Open [GitHub Issues](https://github.com/AjayKumar-DRB/create-web-starter/issues) for bugs or CLI questions and [GitHub Discussions](https://github.com/AjayKumar-DRB/create-web-starter/discussions) for architecture ideas.
-- **Security Reporting:** Do not open public issues for suspected security vulnerabilities; report them privately via [GitHub Security Advisories](https://github.com/AjayKumar-DRB/create-web-starter/security/advisories/new).

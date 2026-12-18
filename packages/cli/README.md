@@ -3,6 +3,8 @@
 [![npm version](https://img.shields.io/npm/v/create-web-starter)](https://www.npmjs.com/package/create-web-starter)
 [![license](https://img.shields.io/npm/l/create-web-starter)](./LICENSE)
 
+**Generate your SaaS foundation. Build your product on top of it.**
+
 Interactive and non-interactive CLI that scaffolds a modular full-stack TypeScript web application foundation (**Next.js 16**, **Tailwind CSS v4**, **Express 5** or **NestJS 11**, **PostgreSQL** and/or **MongoDB**, optional **Redis**, authentication, RBAC, live theme editor, Docker Compose, and **Vite+** testing/linting).
 
 > `create-web-starter` provides your application foundation. Review security, accessibility, privacy, and infrastructure configuration before deploying to production.
@@ -18,6 +20,7 @@ Interactive and non-interactive CLI that scaffolds a modular full-stack TypeScri
 - [Monorepo vs Separate](#monorepo-vs-separate)
 - [Quick Setup After Generation](#quick-setup-after-generation)
 - [Running and Testing the Generated App](#running-and-testing-the-generated-app)
+- [AI-Agent Skill](#ai-agent-skill)
 - [Troubleshooting](#troubleshooting)
 - [Links and License](#links-and-license)
 
@@ -309,6 +312,16 @@ my-app/
 - **Startup fails when `NODE_ENV=production` or using `https://` origins:** Production validation requires `SESSION_SECRET` to be at least **32 characters** and rejects the `.env.example` placeholder, known defaults, and trivial repeated strings. Generate one with `openssl rand -hex 32`.
 - **`HTTP 503` on `/api/v1/auth/login`, `/api/v1/auth/register`, or `/api/v1/health`:** In `development`/`test`, an unreachable Redis logs a warning and falls back to bounded in-memory rate limiting. In effective production (`NODE_ENV=production` or `https://` origins), auth login and registration fail closed with `503 SERVICE_UNAVAILABLE` rather than disabling brute-force protection, and `GET /api/v1/health` returns `503` (`status: "degraded"`). Authenticated endpoints backed by the primary database remain operational, and rate limiting resumes automatically when Redis recovers.
 - **Cross-site cookies blocked (`SameSite=None`):** Local proxy mode defaults to `AUTH_DEPLOYMENT_MODE=same-origin` with `SameSite=Lax`. Only switch to `cross-origin` when serving HTTPS frontend and API on separate origins with explicit `CORS_ORIGIN`.
+
+## AI-Agent Skill
+
+Using **Codex**, **Claude Code**, or **GitHub Copilot** to start a fresh project? Install the reusable [`create-web-starter` Agent Skill](https://github.com/AjayKumar-DRB/create-web-starter/blob/main/skills/create-web-starter/SKILL.md) so the agent validates supported stacks, requests approval before running installs/Docker/migrations, and follows generated Monorepo vs. Separate workflows:
+
+```bash
+npx skills add AjayKumar-DRB/create-web-starter --skill create-web-starter
+```
+
+See the [Agent Skill documentation and prompt test suite](https://github.com/AjayKumar-DRB/create-web-starter/tree/main/skills/create-web-starter) on GitHub.
 
 ## Links and License
 
