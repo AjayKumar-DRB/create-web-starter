@@ -1,8 +1,9 @@
-import { cancel, confirm, intro, isCancel, outro, select, text } from '@clack/prompts';
+import { cancel, confirm, intro, isCancel, multiselect, outro, select, text } from '@clack/prompts';
 import {
   type BackendFramework,
   type DatabaseOption,
   type FrontendFramework,
+  type OAuthProvider,
   PortSchema,
   type PrimaryDatabase,
   ProjectNameSchema,
@@ -22,6 +23,7 @@ export interface PartialCliFlags {
   mongodbPort?: number;
   redis?: boolean;
   redisPort?: number;
+  oauth?: OAuthProvider[];
   install?: boolean;
   overwrite?: boolean;
   dryRun?: boolean;
@@ -196,6 +198,24 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
     }
   }
 
+  let oauth: OAuthProvider[] = flags.oauth ?? [];
+  if (flags.oauth === undefined) {
+    const picked = await multiselect<OAuthProvider>({
+      message: 'Enable social sign-in providers? (Space to select, Enter for none)',
+      required: false,
+      initialValues: [],
+      options: [
+        { value: 'google', label: 'Google (OIDC + PKCE)' },
+        { value: 'github', label: 'GitHub (OAuth 2.0 + PKCE)' },
+      ],
+    });
+    if (isCancel(picked)) {
+      cancel('Operation cancelled.');
+      process.exit(0);
+    }
+    oauth = picked;
+  }
+
   const install =
     flags.install !== undefined
       ? flags.install
@@ -217,6 +237,7 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
     mongodbPort,
     redis,
     redisPort,
+    oauth,
     install,
     overwrite: flags.overwrite ?? false,
     dryRun: flags.dryRun ?? false,
@@ -242,14 +263,32 @@ export function printSuccessOutro(options: {
   targetDir: string;
   installed: boolean;
   hasPostgres: boolean;
+  oauthProviders?: OAuthProvider[];
 }): void {
-  const { structure, projectScope, projectName, targetDir, installed, hasPostgres } = options;
+  const {
+    structure,
+    projectScope,
+    projectName,
+    targetDir,
+    installed,
+    hasPostgres,
+    oauthProviders = [],
+  } = options;
+
+  const oauthHints: string[] = [];
+  if (oauthProviders.length > 0) {
+    const envFile = structure === 'separate' ? 'backend/.env' : '.env';
+    oauthHints.push(
+      `Generate OAUTH_STATE_SECRET (openssl rand -hex 32) and configure ${oauthProviders.join(', ').toUpperCase()} credentials in ${envFile}`
+    );
+  }
 
   const steps =
     structure === 'separate'
       ? [
           `cd ${projectName}`,
           'Copy backend/.env.example -> backend/.env and frontend/.env.example -> frontend/.env',
+          ...oauthHints,
           ...(installed ? [] : ['pnpm --dir backend install && pnpm --dir frontend install']),
           'node infrastructure/compose.mjs up -d',
           ...(hasPostgres ? ['pnpm --dir backend db:migrate'] : []),
@@ -259,6 +298,7 @@ export function printSuccessOutro(options: {
       : [
           `cd ${projectName}`,
           'Copy .env.example -> .env  (e.g., cp .env.example .env)',
+          ...oauthHints,
           ...(installed ? [] : ['pnpm install']),
           'pnpm infra:up',
           ...(hasPostgres ? ['pnpm db:migrate'] : []),

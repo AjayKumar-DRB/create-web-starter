@@ -164,7 +164,7 @@ export class AuthService {
     }
 
     const stored = await this.users.findByEmail(normalizedEmail);
-    if (!stored) {
+    if (!stored{{#if HAS_OAUTH}} || stored.passwordHash === null{{/if}}) {
       const dummyHash = await this.getDummyPasswordHash();
       await verify(dummyHash, input.password).catch(() => false);
       throw new UnauthorizedError('Invalid email or password');
@@ -180,12 +180,21 @@ export class AuthService {
       email: stored.email,
       name: stored.name,
       role: stored.role,
-      createdAt: stored.createdAt,
+      createdAt: stored.createdAt,{{#if HAS_OAUTH}}
+      hasPassword: true,{{/if}}
     };
 
     const session = await this.issueSession(user.id, meta);
     return { user, ...session };
-  }
+  }{{#if HAS_OAUTH}}
+
+  async issueSessionForOAuthUser(
+    user: UserDto,
+    meta: AuthRequestMeta = {}
+  ): Promise<{ user: UserDto; rawToken: string; csrfToken: string; expiresAt: Date }> {
+    const session = await this.issueSession(user.id, meta);
+    return { user, ...session };
+  }{{/if}}
 
   async validateSession(rawToken: string): Promise<{ user: UserDto; csrfToken: string }> {
     if (!rawToken) {
@@ -228,7 +237,8 @@ export class AuthService {
         email: existing.email,
         name: existing.name,
         role: existing.role,
-        createdAt: existing.createdAt,
+        createdAt: existing.createdAt,{{#if HAS_OAUTH}}
+        hasPassword: existing.passwordHash !== null,{{/if}}
       };
     }
 

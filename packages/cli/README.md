@@ -51,6 +51,7 @@ Every generated project includes only the technologies you select:
 - **Frontend (`Next.js 16`):** App Router, React 19, Tailwind CSS v4, SSR zero-flash CSS variables, per-request nonce CSP (`src/proxy.ts` with `force-dynamic` SSR rendering), `/api/v1/[...path]` reverse proxy, `/login`, `/register`, `/dashboard`, and `/settings/appearance` theme editor (`USER` accounts view in read-only preview mode; saving/resetting changes is server-enforced `ADMIN`-only).
 - **Backend (`Express 5` or `NestJS 11`):** Mutually exclusive API adapter over shared Zod validation schemas and core services (`/api/v1/health`, `/api/v1/auth/*`, `/api/v1/theme/*`, `/api/v1/notes`), Argon2id password hashing, SHA-256 database-backed opaque session tokens (`ws_session` `HttpOnly` cookie, not JWTs), separate memory-held `X-CSRF-Token` verification on authenticated state changes (including active-session logout), and `Origin`/Fetch Metadata validation.
 - **Databases & Cache:** PostgreSQL (`Prisma 7` + `@prisma/adapter-pg`), MongoDB (`Mongoose 9`), or both independently (`primaryDatabase` owns auth/users/sessions/theme; secondary DB handles independent modules like notes), plus optional Redis (`ioredis`).
+- **Optional OAuth (`--oauth`):** Opt-in Google OIDC and/or GitHub OAuth 2.0 using `jose` + `tldts` (`S256` PKCE, `OAUTH_STATE_SECRET` 64-hex HKDF + AES-256-GCM sealing, cookie-bound `ws_oauth_tx` atomic single-use state, top-level navigation initiation, explicit linking under `/settings/security`, zero automatic email merging, zero OAuth footprint when disabled).
 - **Tooling & Tests:** **Vite+** (`vp check` for Oxfmt/Oxlint/TypeScript), `Vitest` unit + Supertest contract tests, React Testing Library, and `Playwright` E2E specs.
 
 ## Technology Configuration Matrix
@@ -63,6 +64,7 @@ Every generated project includes only the technologies you select:
 | **Database**   | `postgres`, `mongodb`, `both`                       | Prompted                | `primaryDatabase` required when `database=both`                                          |
 | **Primary DB** | `postgres`, `mongodb`                               | Matches single DB       | Owns Auth, Users, Sessions, and Theme settings                                           |
 | **Redis**      | `--redis`, `--no-redis`                             | Prompted (`Yes` in UI)  | Optional active-theme cache and keyed-HMAC rate limits (per-IP requires a trusted proxy) |
+| **OAuth**      | `none`, `google`, `github`, `both`                  | `none`                  | Opt-in Google OIDC / GitHub OAuth (`--oauth`; also accepts `google,github`)              |
 | **Host Ports** | `--postgres-port`, `--mongodb-port`, `--redis-port` | `5432`, `27017`, `6379` | Distinct integers `1..65535`; mapped to `127.0.0.1` in Docker                            |
 
 ## Interactive vs Non-Interactive Usage
@@ -106,23 +108,24 @@ npx create-web-starter my-saas -b express -d postgres --no-redis --dry-run
 
 ## CLI Options
 
-| Flag                         | Description                                                   | Values / Default                       |
-| ---------------------------- | ------------------------------------------------------------- | -------------------------------------- |
-| `[PROJECTNAME]`              | Target directory & project name (`a-z`, `0-9`, `-`, `_`, `.`) | Prompted                               |
-| `--structure <structure>`    | Project layout                                                | `monorepo` (default), `separate`       |
-| `--frontend <frontend>`      | Frontend framework                                            | `nextjs`                               |
-| `-b, --backend <backend>`    | Backend framework                                             | `express`, `nestjs`                    |
-| `-d, --database <database>`  | Database setup                                                | `postgres`, `mongodb`, `both`          |
-| `--primary-db <primary_db>`  | Primary database when `--database both`                       | `postgres`, `mongodb`                  |
-| `--postgres-port <port>`     | PostgreSQL Docker host port                                   | `5432`                                 |
-| `--mongodb-port <port>`      | MongoDB Docker host port                                      | `27017`                                |
-| `--redis` / `--no-redis`     | Enable or disable Redis integration                           | `false` when omitted non-interactively |
-| `--redis-port <port>`        | Redis Docker host port                                        | `6379`                                 |
-| `--install` / `--no-install` | Run `pnpm install` after generation                           | `false` when omitted non-interactively |
-| `--overwrite`                | Overwrite an existing non-empty directory                     | `false`                                |
-| `--dry-run`                  | Preview file list without writing files                       | `false`                                |
-| `-h, --help`                 | Print help message                                            | —                                      |
-| `-v, --version`              | Print installed CLI version                                   | —                                      |
+| Flag                         | Description                                                   | Values / Default                                    |
+| ---------------------------- | ------------------------------------------------------------- | --------------------------------------------------- |
+| `[PROJECTNAME]`              | Target directory & project name (`a-z`, `0-9`, `-`, `_`, `.`) | Prompted                                            |
+| `--structure <structure>`    | Project layout                                                | `monorepo` (default), `separate`                    |
+| `--frontend <frontend>`      | Frontend framework                                            | `nextjs`                                            |
+| `-b, --backend <backend>`    | Backend framework                                             | `express`, `nestjs`                                 |
+| `-d, --database <database>`  | Database setup                                                | `postgres`, `mongodb`, `both`                       |
+| `--primary-db <primary_db>`  | Primary database when `--database both`                       | `postgres`, `mongodb`                               |
+| `--postgres-port <port>`     | PostgreSQL Docker host port                                   | `5432`                                              |
+| `--mongodb-port <port>`      | MongoDB Docker host port                                      | `27017`                                             |
+| `--redis` / `--no-redis`     | Enable or disable Redis integration                           | `false` when omitted non-interactively              |
+| `--redis-port <port>`        | Redis Docker host port                                        | `6379`                                              |
+| `--oauth <providers>`        | Optional Google/GitHub social sign-in                         | `none`, `google`, `github`, `both` (`none` default) |
+| `--install` / `--no-install` | Run `pnpm install` after generation                           | `false` when omitted non-interactively              |
+| `--overwrite`                | Overwrite an existing non-empty directory                     | `false`                                             |
+| `--dry-run`                  | Preview file list without writing files                       | `false`                                             |
+| `-h, --help`                 | Print help message                                            | —                                                   |
+| `-v, --version`              | Print installed CLI version                                   | —                                                   |
 
 ## Monorepo vs Separate
 
@@ -311,7 +314,8 @@ my-app/
 - **Prisma `P2021` (`Table ... does not exist`) during `seed:admin`:** Run `pnpm db:migrate` (Monorepo) or `pnpm --dir backend db:migrate` (Separate) before seeding, and verify `POSTGRES_URL` points to the migrated database (`/<project-name>`).
 - **Startup fails when `NODE_ENV=production` or using `https://` origins:** Production validation requires `SESSION_SECRET` to be at least **32 characters** and rejects the `.env.example` placeholder, known defaults, and trivial repeated strings. Generate one with `openssl rand -hex 32`.
 - **`HTTP 503` on `/api/v1/auth/login`, `/api/v1/auth/register`, or `/api/v1/health`:** In `development`/`test`, an unreachable Redis logs a warning and falls back to bounded in-memory rate limiting. In effective production (`NODE_ENV=production` or `https://` origins), auth login and registration fail closed with `503 SERVICE_UNAVAILABLE` rather than disabling brute-force protection, and `GET /api/v1/health` returns `503` (`status: "degraded"`). Authenticated endpoints backed by the primary database remain operational, and rate limiting resumes automatically when Redis recovers.
-- **Cross-site cookies blocked (`SameSite=None`):** Local proxy mode defaults to `AUTH_DEPLOYMENT_MODE=same-origin` with `SameSite=Lax`. Only switch to `cross-origin` when serving HTTPS frontend and API on separate origins with explicit `CORS_ORIGIN`.
+- **Cross-site cookies blocked (`SameSite=None`):** Local proxy mode defaults to `AUTH_DEPLOYMENT_MODE=same-origin` with `SameSite=Lax`. When `--oauth` is enabled, only `same-origin` and PSL-validated same-site `cross-origin` deployments (with `API_PUBLIC_URL` set and matching `SameSite=Lax` cookies) are supported—genuinely cross-site deployments are rejected at startup.
+- **OAuth startup validation errors (`OAUTH_STATE_SECRET`, `GOOGLE_*`, `GITHUB_*`):** When generated with `--oauth`, set `OAUTH_STATE_SECRET` to 64 hex chars (`openssl rand -hex 32`; PowerShell: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`) and replace placeholder provider client IDs/secrets in the backend `.env` (never in `frontend/.env`). Register callback URLs matching `<APP_ORIGIN|API_PUBLIC_URL>/api/v1/auth/oauth/<provider>/callback`.
 
 ## AI-Agent Skill
 

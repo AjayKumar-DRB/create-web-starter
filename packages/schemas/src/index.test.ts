@@ -121,4 +121,38 @@ describe('GeneratorConfig schemas', () => {
       })
     ).toThrow(/Duplicate host port 6379/);
   });
+
+  it('defaults oauth to disabled and normalizes google, github, and both selections', () => {
+    const none = resolveGeneratorConfig({
+      projectName: 'oauth-none',
+      backend: 'express',
+      database: 'postgres',
+    });
+    expect(none.oauthProviders).toEqual([]);
+    expect(none.hasOAuth).toBe(false);
+    expect(none.hasGoogleOAuth).toBe(false);
+    expect(none.hasGithubOAuth).toBe(false);
+
+    const googleOnly = resolveGeneratorConfig({
+      projectName: 'oauth-google',
+      backend: 'express',
+      database: 'postgres',
+      oauth: ['google', 'google'],
+    });
+    expect(googleOnly.oauthProviders).toEqual(['google']);
+    expect(googleOnly.hasOAuth).toBe(true);
+    expect(googleOnly.hasGoogleOAuth).toBe(true);
+    expect(googleOnly.hasGithubOAuth).toBe(false);
+
+    const both = resolveGeneratorConfig({
+      projectName: 'oauth-both',
+      backend: 'nestjs',
+      database: 'mongodb',
+      oauth: ['github', 'google'],
+    });
+    expect(both.oauthProviders).toEqual(['google', 'github']);
+    expect(both.hasOAuth).toBe(true);
+    expect(both.hasGoogleOAuth).toBe(true);
+    expect(both.hasGithubOAuth).toBe(true);
+  });
 });

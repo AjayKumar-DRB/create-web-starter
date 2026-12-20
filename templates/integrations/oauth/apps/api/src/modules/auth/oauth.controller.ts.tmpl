@@ -1,0 +1,178 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  type AuthService,
+  OAUTH_TX_COOKIE_NAME,
+  type OAuthService,
+  SESSION_COOKIE_NAME,
+  TRUSTED_PROXY_SECRET_HEADER,
+  extractTrustedClientIp,
+  getClearOAuthTxCookieOptions,
+  getOAuthTxCookieOptions,
+  getSessionCookieOptions,
+} from '{{PROJECT_SCOPE}}/core';
+import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { TOKENS } from '../../common/tokens.js';
+import { CurrentAuth, SessionAuthGuard } from '../../security/guards.js';
+
+function appendQuery(appOrigin: string, path: string, key: string, value: string): string {
+  const target = new URL(path, appOrigin);
+  target.searchParams.set(key, value);
+  return target.toString();
+}
+
+@Controller('api/v1/auth/oauth')
+export class OAuthController {
+  constructor(
+    @Inject(TOKENS.OAUTH_SERVICE) private readonly oauthService: OAuthService,
+    @Inject(TOKENS.AUTH_SERVICE) private readonly authService: AuthService,
+    @Inject(TOKENS.APP_ENV) private readonly env: AppEnv
+  ) {}
+
+  // Register static route before `:provider` parameter route.
+  @Get('accounts')
+  @UseGuards(SessionAuthGuard)
+  async listAccounts(@CurrentAuth() auth: { user: UserDto; csrfToken: string }) {
+    const data = await this.oauthService.listAccounts(auth.user.id);
+    return {
+      success: true,
+      message: 'Connected OAuth accounts',
+      data,
+    };
+  }
+
+  @Post(':provider/link')
+  @HttpCode(200)
+  @UseGuards(SessionAuthGuard)
+  async startLink(
+    @Param('provider') provider: string,
+    @Body() body: { returnTo?: unknown } | undefined,
+    @CurrentAuth() auth: { user: UserDto; csrfToken: string },
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const returnTo = typeof body?.returnTo === 'string' ? body.returnTo : undefined;
+    const result = await this.oauthService.startLink({
+      provider,
+      userId: auth.user.id,
+      returnTo,
+    });
+    res.cookie(OAUTH_TX_COOKIE_NAME, result.txToken, getOAuthTxCookieOptions(this.env));
+    return {
+      success: true,
+      message: 'OAuth account linking initiated',
+      data: { authorizationUrl: result.authorizationUrl },
+    };
+  }
+
+  @Delete(':provider')
+  @UseGuards(SessionAuthGuard)
+  async unlink(
+    @Param('provider') provider: string,
+    @CurrentAuth() auth: { user: UserDto; csrfToken: string }
+  ) {
+    await this.oauthService.unlinkProvider(auth.user.id, provider);
+    return {
+      success: true,
+      message: 'OAuth account unlinked',
+      data: null,
+    };
+  }
+
+  @Get(':provider')
+  async startLogin(
+    @Param('provider') provider: string,
+    @Query('returnTo') returnTo: string | undefined,
+    @Res() res: Response
+  ) {
+    const result = await this.oauthService.startLogin({
+      provider,
+      returnTo: typeof returnTo === 'string' ? returnTo : undefined,
+    });
+    res.cookie(OAUTH_TX_COOKIE_NAME, result.txToken, getOAuthTxCookieOptions(this.env));
+    res.redirect(302, result.authorizationUrl);
+  }
+
+  @Get(':provider/callback')
+  async callback(
+    @Param('provider') provider: string,
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Query('error') error: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response
+  ) {
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const txCookie = cookies?.[OAUTH_TX_COOKIE_NAME];
+    const rawSession = cookies?.[SESSION_COOKIE_NAME];
+
+    let activeSessionUserId: string | undefined;
+    if (rawSession) {
+      try {
+        const session = await this.authService.validateSession(rawSession);
+        activeSessionUserId = session.user.id;
+      } catch {
+        activeSessionUserId = undefined;
+      }
+    }
+
+    const clientIp = extractTrustedClientIp(this.env, {
+      ip: req.ip,
+      trustedProxySecretHeader: req.get(TRUSTED_PROXY_SECRET_HEADER),
+    });
+
+    const result = await this.oauthService.handleCallback({
+      provider,
+      code: typeof code === 'string' ? code : undefined,
+      state: typeof state === 'string' ? state : undefined,
+      error: typeof error === 'string' ? error : undefined,
+      txCookie,
+      activeSessionUserId,
+      meta: {
+        ...clientIp,
+        userAgent: req.get('user-agent'),
+      },
+    });
+
+    if (result.outcome === 'authenticated') {
+      res.cookie(
+        SESSION_COOKIE_NAME,
+        result.rawToken,
+        getSessionCookieOptions(this.env, result.expiresAt)
+      );
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(this.env));
+      res.redirect(302, new URL(result.returnTo, this.env.APP_ORIGIN).toString());
+      return;
+    }
+
+    if (result.outcome === 'linked') {
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(this.env));
+      res.redirect(
+        302,
+        appendQuery(this.env.APP_ORIGIN, result.returnTo, 'oauth_linked', result.provider)
+      );
+      return;
+    }
+
+    if (result.clearTxCookie) {
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(this.env));
+    }
+    res.redirect(
+      302,
+      appendQuery(this.env.APP_ORIGIN, result.returnTo, 'oauth_error', result.errorCode)
+    );
+  }
+}

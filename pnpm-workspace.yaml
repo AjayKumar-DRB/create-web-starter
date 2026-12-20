@@ -16,6 +16,8 @@ catalog:
   # Validation & Security
   zod: ^4.6.7
   '@node-rs/argon2': ^2.2.2
+  jose: ^6.3.1
+  tldts: ^7.6.9
 
   # Frontend (Next.js 16 + React 19 + Tailwind CSS v4)
   next: ^16.5.1

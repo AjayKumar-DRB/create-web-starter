@@ -21,7 +21,8 @@ export function createPostgresRepositories() {
         name: user.name,
         passwordHash: user.passwordHash,
         role: user.role,
-        createdAt: user.createdAt.toISOString(),
+        createdAt: user.createdAt.toISOString(),{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+        hasPassword: user.passwordHash !== null,{{/if}}
       };
     },
 
@@ -33,14 +34,15 @@ export function createPostgresRepositories() {
         email: user.email,
         name: user.name,
         role: user.role,
-        createdAt: user.createdAt.toISOString(),
+        createdAt: user.createdAt.toISOString(),{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+        hasPassword: user.passwordHash !== null,{{/if}}
       };
     },
 
     async create(input: {
       email: string;
       name: string;
-      passwordHash: string;
+      passwordHash: {{#if PRIMARY_POSTGRES_WITH_OAUTH}}string | null{{else}}string{{/if}};
       role: UserRole;
     }): Promise<UserDto> {
       const created = await prisma.user.create({
@@ -56,7 +58,8 @@ export function createPostgresRepositories() {
         email: created.email,
         name: created.name,
         role: created.role,
-        createdAt: created.createdAt.toISOString(),
+        createdAt: created.createdAt.toISOString(),{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+        hasPassword: created.passwordHash !== null,{{/if}}
       };
     },
   };
@@ -112,7 +115,8 @@ export function createPostgresRepositories() {
           email: record.user.email,
           name: record.user.name,
           role: record.user.role,
-          createdAt: record.user.createdAt.toISOString(),
+          createdAt: record.user.createdAt.toISOString(),{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+          hasPassword: record.user.passwordHash !== null,{{/if}}
         },
       };
     },

@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import {
+  evaluateSiteRelationship,
+  getOAuthCallbackOrigin,
+  loadEnv,
+  validateCookieDomain,
+  validateOAuthStateSecret,
+} from '../src/index.js';
+
+const VALID_STATE_SECRET = '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210';
+const BASE_OAUTH_ENV: Record<string, string> = {
+  NODE_ENV: 'test',
+  OAUTH_STATE_SECRET: VALID_STATE_SECRET,{{#if HAS_GOOGLE_OAUTH}}
+  GOOGLE_CLIENT_ID: 'google-client-id-123.apps.googleusercontent.com',
+  GOOGLE_CLIENT_SECRET: 'google-client-secret-value',{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  GITHUB_CLIENT_ID: 'github-client-id-123',
+  GITHUB_CLIENT_SECRET: 'github-client-secret-value',{{/if}}
+};
+
+describe('OAuth configuration and same-site validation', () => {
+  it('evaluates schemeful Public Suffix List-aware site relationships', () => {
+    expect(evaluateSiteRelationship('https://app.example.com', 'https://app.example.com')).toBe(
+      'same-origin'
+    );
+    expect(evaluateSiteRelationship('https://app.example.com', 'https://api.example.com')).toBe(
+      'same-site'
+    );
+    expect(evaluateSiteRelationship('https://app.example.co.uk', 'https://api.example.co.uk')).toBe(
+      'same-site'
+    );
+    // Different registrable domains sharing a multi-label public suffix or private PSL suffix
+    expect(evaluateSiteRelationship('https://a.co.uk', 'https://b.co.uk')).toBe('cross-site');
+    expect(evaluateSiteRelationship('https://foo.github.io', 'https://bar.github.io')).toBe(
+      'cross-site'
+    );
+    // Scheme mismatch is cross-site
+    expect(evaluateSiteRelationship('http://app.example.com', 'https://api.example.com')).toBe(
+      'cross-site'
+    );
+    // Localhost & IP addresses
+    expect(evaluateSiteRelationship('http://localhost:3000', 'http://localhost:4000')).toBe(
+      'same-site'
+    );
+    expect(evaluateSiteRelationship('http://localhost:3000', 'http://127.0.0.1:4000')).toBe(
+      'cross-site'
+    );
+    expect(evaluateSiteRelationship('http://127.0.0.1:3000', 'http://127.0.0.1:4000')).toBe(
+      'same-site'
+    );
+    expect(evaluateSiteRelationship('http://192.0.2.1:3000', 'http://192.0.2.2:4000')).toBe(
+      'cross-site'
+    );
+    // Deceptive domain
+    expect(evaluateSiteRelationship('https://example.com', 'https://notexample.com')).toBe(
+      'cross-site'
+    );
+  });
+
+  it('validates COOKIE_DOMAIN against public suffixes, IPs, localhost, and unrelated hosts', () => {
+    expect(
+      validateCookieDomain('.example.com', 'https://app.example.com', 'https://api.example.com')
+    ).toBe('example.com');
+    expect(validateCookieDomain('app.example.co.uk', 'https://app.example.co.uk')).toBe(
+      'app.example.co.uk'
+    );
+    expect(() => validateCookieDomain('co.uk', 'https://app.example.co.uk')).toThrow(
+      /public suffix/
+    );
+    expect(() => validateCookieDomain('github.io', 'https://my-app.github.io')).toThrow(
+      /public suffix/
+    );
+    expect(() => validateCookieDomain('localhost', 'http://localhost:3000')).toThrow(/localhost/);
+    expect(() => validateCookieDomain('127.0.0.1', 'http://127.0.0.1:3000')).toThrow(/IP/);
+    expect(() =>
+      validateCookieDomain('other.com', 'https://app.example.com', 'https://api.example.com')
+    ).toThrow(/parent domain/);
+  });
+
+  it('validates OAUTH_STATE_SECRET strictly as 64 hex chars (32 bytes) without placeholders', () => {
+    expect(validateOAuthStateSecret(VALID_STATE_SECRET)).toBe(VALID_STATE_SECRET);
+    expect(() => validateOAuthStateSecret(undefined)).toThrow(/OAUTH_STATE_SECRET is required/);
+    expect(() => validateOAuthStateSecret('')).toThrow(/OAUTH_STATE_SECRET is required/);
+    expect(() =>
+      validateOAuthStateSecret('replace-with-64-hex-chars-from-openssl-rand-hex-32')
+    ).toThrow(/placeholder/);
+    expect(() => validateOAuthStateSecret('a'.repeat(32))).toThrow(/64 hexadecimal/);
+    expect(() => validateOAuthStateSecret('z'.repeat(64))).toThrow(/64 hexadecimal/);
+    expect(() => validateOAuthStateSecret('ab'.repeat(32))).toThrow(/repeated-byte/);
+    expect(() => validateOAuthStateSecret('00'.repeat(32))).toThrow(/repeated-byte/);
+  });
+
+  it('rejects cross-site OAuth configs and computes callback origins safely', () => {
+    expect(() =>
+      loadEnv({
+        ...BASE_OAUTH_ENV,
+        AUTH_DEPLOYMENT_MODE: 'cross-origin',
+      })
+    ).toThrow(/API_PUBLIC_URL is required/);
+
+    expect(() =>
+      loadEnv({
+        ...BASE_OAUTH_ENV,
+        AUTH_DEPLOYMENT_MODE: 'cross-origin',
+        APP_ORIGIN: 'https://app.example.com',
+        API_PUBLIC_URL: 'https://api.other-domain.com',
+        CORS_ORIGIN: 'https://app.example.com',
+      })
+    ).toThrow(/Cross-site OAuth deployments are unsupported/);
+
+    const sameSite = loadEnv({
+      ...BASE_OAUTH_ENV,
+      AUTH_DEPLOYMENT_MODE: 'cross-origin',
+      APP_ORIGIN: 'https://app.example.com',
+      API_PUBLIC_URL: 'https://api.example.com',
+      CORS_ORIGIN: 'https://app.example.com',
+      COOKIE_DOMAIN: '.example.com',
+    });
+    expect(sameSite.COOKIE_DOMAIN).toBe('example.com');
+    expect(getOAuthCallbackOrigin(sameSite)).toBe('https://api.example.com');
+
+    const sameOrigin = loadEnv({
+      ...BASE_OAUTH_ENV,
+      AUTH_DEPLOYMENT_MODE: 'same-origin',
+      APP_ORIGIN: 'http://localhost:3000',
+    });
+    expect(getOAuthCallbackOrigin(sameOrigin)).toBe('http://localhost:3000');
+  });
+
+  it('requires provider credentials strictly for enabled providers', () => {
+    expect(() => loadEnv({ ...BASE_OAUTH_ENV, OAUTH_STATE_SECRET: '' })).toThrow(
+      /OAUTH_STATE_SECRET/
+    );{{#if HAS_GOOGLE_OAUTH}}
+    expect(() => loadEnv({ ...BASE_OAUTH_ENV, GOOGLE_CLIENT_ID: '' })).toThrow(/GOOGLE_CLIENT_ID/);
+    expect(() =>
+      loadEnv({ ...BASE_OAUTH_ENV, GOOGLE_CLIENT_SECRET: 'replace-with-google-client-secret' })
+    ).toThrow(/placeholder/);
+    const withExtraAud = loadEnv({
+      ...BASE_OAUTH_ENV,
+      GOOGLE_ALLOWED_AUDIENCES: ' extra-aud-1 , extra-aud-2, extra-aud-1 ',
+    });
+    expect(withExtraAud.GOOGLE_ALLOWED_AUDIENCES).toEqual(['extra-aud-1', 'extra-aud-2']);{{/if}}{{#if HAS_GITHUB_OAUTH}}
+    expect(() => loadEnv({ ...BASE_OAUTH_ENV, GITHUB_CLIENT_ID: '' })).toThrow(/GITHUB_CLIENT_ID/);
+    expect(() =>
+      loadEnv({ ...BASE_OAUTH_ENV, GITHUB_CLIENT_SECRET: 'replace-with-github-client-secret' })
+    ).toThrow(/placeholder/);{{/if}}
+  });
+});

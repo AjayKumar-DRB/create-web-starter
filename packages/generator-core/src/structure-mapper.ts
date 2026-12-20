@@ -17,13 +17,14 @@ const PACKAGE_MANAGER_PIN = 'pnpm@11.29.1';
 const FRONTEND_ENV_KEYS = new Set([
   'NODE_ENV',
   'WEB_PORT',
+  'APP_ORIGIN',
   'API_INTERNAL_URL',
   'NEXT_PUBLIC_API_BASE',
   'TRUST_PROXY_EDGE_HEADERS',
   'HSTS_INCLUDE_SUBDOMAINS',
 ]);
 
-const SHARED_SEPARATE_ENV_KEYS = new Set(['NODE_ENV', 'HSTS_INCLUDE_SUBDOMAINS']);
+const SHARED_SEPARATE_ENV_KEYS = new Set(['NODE_ENV', 'APP_ORIGIN', 'HSTS_INCLUDE_SUBDOMAINS']);
 
 function readBufferJson(buffer: Map<string, string | Buffer>, relPath: string): PackageJsonLike {
   const raw = buffer.get(relPath);
@@ -393,9 +394,15 @@ export function transformToSeparateStructure(params: {
     'frontend/pnpm-workspace.yaml',
     buildStandaloneAllowBuildsYaml(resolveAllowedBuildPackages(config, 'frontend'))
   );
+  // Keep APP_ORIGIN available in frontend/.env.example for exact OAuth callback origin checks only when OAuth is enabled
+  const frontendAllowedEnvKeys = new Set(FRONTEND_ENV_KEYS);
+  if (!config.hasOAuth) {
+    frontendAllowedEnvKeys.delete('APP_ORIGIN');
+  }
+
   out.set(
     'frontend/.env.example',
-    buildEnvExample(envEntries.filter((entry) => FRONTEND_ENV_KEYS.has(entry.key)))
+    buildEnvExample(envEntries.filter((entry) => frontendAllowedEnvKeys.has(entry.key)))
   );
   out.set('frontend/vite.config.ts', buildStandaloneFrontendViteConfig());
 

@@ -3,14 +3,17 @@ import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { type AppEnv, loadEnv } from '{{PROJECT_SCOPE}}/config';
 import {
   AuthService,
-  NotesService,
+  NotesService,{{#if HAS_OAUTH}}
+  OAuthService,
+  type OAuthServiceOptions,{{/if}}
   type RuntimeContainer,
   ThemeService,
   createRuntimeContainer,
 } from '{{PROJECT_SCOPE}}/core';
 import { AppExceptionFilter } from './common/app-exception.filter.js';
 import { TOKENS } from './common/tokens.js';
-import { AuthController } from './modules/auth/auth.controller.js';
+import { AuthController } from './modules/auth/auth.controller.js';{{#if HAS_OAUTH}}
+import { OAuthController } from './modules/auth/oauth.controller.js';{{/if}}
 import { HealthController } from './modules/health/health.controller.js';
 import { NotesController } from './modules/notes/notes.controller.js';
 import { ThemeController } from './modules/theme/theme.controller.js';
@@ -18,10 +21,20 @@ import { CsrfAndOriginGuard, RolesGuard, SessionAuthGuard } from './security/gua
 
 @Module({})
 export class AppModule {
-  static register(customContainer?: RuntimeContainer, customEnv?: AppEnv): DynamicModule {
+  static register({{#if HAS_OAUTH}}
+    customContainer?: RuntimeContainer,
+    customEnv?: AppEnv,
+    oauthOptions?: OAuthServiceOptions
+  {{else}}customContainer?: RuntimeContainer, customEnv?: AppEnv{{/if}}): DynamicModule {
     return {
       module: AppModule,
-      controllers: [AuthController, ThemeController, HealthController, NotesController],
+      controllers: [{{#if HAS_OAUTH}}
+        AuthController,
+        OAuthController,
+        ThemeController,
+        HealthController,
+        NotesController,
+      {{else}}AuthController, ThemeController, HealthController, NotesController{{/if}}],
       providers: [
         {
           provide: TOKENS.APP_ENV,
@@ -38,7 +51,20 @@ export class AppModule {
             new AuthService(c.userRepo, c.sessionRepo, c.rateLimiter, {
               rateLimitSecret: env.RATE_LIMIT_HMAC_SECRET ?? env.SESSION_SECRET,
             }),
-        },
+        },{{#if HAS_OAUTH}}
+        {
+          provide: TOKENS.OAUTH_SERVICE,
+          inject: [TOKENS.APP_ENV, TOKENS.CONTAINER, TOKENS.AUTH_SERVICE],
+          useFactory: (env: AppEnv, c: RuntimeContainer, authService: AuthService) =>
+            new OAuthService(
+              env,
+              c.userRepo,
+              c.oauthAccountRepo,
+              c.oauthStateRepo,
+              authService,
+              oauthOptions
+            ),
+        },{{/if}}
         {
           provide: TOKENS.THEME_SERVICE,
           inject: [TOKENS.CONTAINER],

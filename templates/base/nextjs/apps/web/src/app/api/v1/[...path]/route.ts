@@ -4,7 +4,12 @@ import {
   buildForwardProxyHeaders,
   buildSafeProxyTargetUrl,
   getServerApiBaseUrl,
-} from '@/lib/server-api-url';
+} from '@/lib/server-api-url';{{#if HAS_OAUTH}}
+import {
+  appendSetCookieHeaders,
+  isAllowedOAuthRedirectLocation,
+  matchEnabledOAuthRedirectRoute,
+} from '@/lib/proxy-oauth';{{/if}}
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -59,9 +64,29 @@ async function proxyRequest(
     ) {
       responseHeaders.set('cache-control', 'no-store, max-age=0');
     }
-    for (const cookie of upstreamRes.headers.getSetCookie()) {
+    {{#if HAS_OAUTH}}appendSetCookieHeaders(upstreamRes.headers, responseHeaders);
+
+    if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+      const oauthRoute = matchEnabledOAuthRedirectRoute(method, path);
+      const location = upstreamRes.headers.get('location');
+      if (oauthRoute && location && isAllowedOAuthRedirectLocation(oauthRoute, location)) {
+        responseHeaders.set('location', location);
+        return new NextResponse(null, {
+          status: upstreamRes.status,
+          headers: responseHeaders,
+        });
+      }
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Unexpected redirect from API service',
+          error: { code: 'BAD_GATEWAY' },
+        },
+        { status: 502 }
+      );
+    }{{else}}for (const cookie of upstreamRes.headers.getSetCookie()) {
       responseHeaders.append('set-cookie', cookie);
-    }
+    }{{/if}}
 
     const resBody = await upstreamRes.arrayBuffer();
     return new NextResponse(resBody, {

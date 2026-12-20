@@ -3,7 +3,10 @@ import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
 import { getTrustedOrigins, isEffectiveProductionRuntime } from '{{PROJECT_SCOPE}}/config';
 import { ForbiddenError, UnauthorizedError } from './errors.js';
 
-export const SESSION_COOKIE_NAME = 'ws_session';
+export const SESSION_COOKIE_NAME = 'ws_session';{{#if HAS_OAUTH}}
+export const OAUTH_TX_COOKIE_NAME = 'ws_oauth_tx';
+export const OAUTH_TX_COOKIE_PATH = '/api/v1/auth/oauth';
+export const OAUTH_TX_TTL_MS = 10 * 60 * 1000; // 10 minutes{{/if}}
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 export const TRUSTED_PROXY_SECRET_HEADER = 'x-trusted-proxy-secret';
 
@@ -84,13 +87,13 @@ export interface CookieOptions {
 }
 
 export function getSessionCookieOptions(env: AppEnv, expiresAt?: Date): CookieOptions {
-  const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
-  const maxAge = expiresAt ? Math.max(0, expiresAt.getTime() - Date.now()) : undefined;
+  {{#if HAS_OAUTH}}{{else}}const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
+  {{/if}}const maxAge = expiresAt ? Math.max(0, expiresAt.getTime() - Date.now()) : undefined;
 
   return {
     httpOnly: true,
-    secure: isCrossOrigin ? true : env.NODE_ENV === 'production',
-    sameSite: isCrossOrigin ? 'none' : 'lax',
+    secure: {{#if HAS_OAUTH}}isEffectiveProductionRuntime(env){{else}}isCrossOrigin ? true : env.NODE_ENV === 'production'{{/if}},
+    sameSite: {{#if HAS_OAUTH}}'lax'{{else}}isCrossOrigin ? 'none' : 'lax'{{/if}},
     path: '/',
     ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
     ...(maxAge !== undefined ? { maxAge } : {}),
@@ -167,16 +170,97 @@ export function verifyCsrfTokenConstantTime(expected: string, actual: string | u
 }
 
 export function getClearSessionCookieOptions(env: AppEnv): Omit<CookieOptions, 'maxAge'> {
-  const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
+  {{#if HAS_OAUTH}}{{else}}const isCrossOrigin = env.AUTH_DEPLOYMENT_MODE === 'cross-origin';
 
-  return {
+  {{/if}}return {
     httpOnly: true,
-    secure: isCrossOrigin ? true : env.NODE_ENV === 'production',
-    sameSite: isCrossOrigin ? 'none' : 'lax',
+    secure: {{#if HAS_OAUTH}}isEffectiveProductionRuntime(env){{else}}isCrossOrigin ? true : env.NODE_ENV === 'production'{{/if}},
+    sameSite: {{#if HAS_OAUTH}}'lax'{{else}}isCrossOrigin ? 'none' : 'lax'{{/if}},
     path: '/',
     ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
   };
+}{{#if HAS_OAUTH}}
+
+export function getOAuthTxCookieOptions(env: AppEnv): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isEffectiveProductionRuntime(env),
+    sameSite: 'lax',
+    path: OAUTH_TX_COOKIE_PATH,
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+    maxAge: OAUTH_TX_TTL_MS,
+  };
 }
+
+export function getClearOAuthTxCookieOptions(env: AppEnv): Omit<CookieOptions, 'maxAge'> {
+  return {
+    httpOnly: true,
+    secure: isEffectiveProductionRuntime(env),
+    sameSite: 'lax',
+    path: OAUTH_TX_COOKIE_PATH,
+    ...(env.COOKIE_DOMAIN ? { domain: env.COOKIE_DOMAIN } : {}),
+  };
+}
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'code',
+  'state',
+  'nonce',
+  'code_verifier',
+  'client_secret',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'token',
+]);
+
+export function sanitizeUrlForLog(rawUrl: string): string {
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx === -1) return rawUrl;
+  const base = rawUrl.slice(0, qIdx);
+  const query = rawUrl.slice(qIdx + 1);
+  const parts = query.split('&').map((pair) => {
+    const eqIdx = pair.indexOf('=');
+    const key = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+    const lowerKey = key.toLowerCase();
+    if (SENSITIVE_QUERY_KEYS.has(lowerKey)) {
+      return `${key}=[REDACTED]`;
+    }
+    return pair;
+  });
+  return `${base}?${parts.join('&')}`;
+}
+
+function redactSensitiveText(text: string): string {
+  return text
+    .replace(
+      /((?:code|state|nonce|code_verifier|client_secret|access_token|refresh_token|id_token|ws_oauth_tx|ws_session|OAUTH_STATE_SECRET|SESSION_SECRET)=)([^&\s;"']+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/(Bearer\s+)[^\s;"']+/gi, '$1[REDACTED]')
+    .replace(/([0-9a-fA-F]{64})/g, '[REDACTED_HEX]');
+}
+
+export function sanitizeErrorForLog(err: unknown): {
+  name: string;
+  message: string;
+  code?: string;
+  statusCode?: number;
+} {
+  if (err instanceof Error) {
+    const rec = err as Error & { code?: unknown; statusCode?: unknown };
+    return {
+      name: err.name,
+      message: redactSensitiveText(err.message),
+      ...(typeof rec.code === 'string' ? { code: rec.code } : {}),
+      ...(typeof rec.statusCode === 'number' ? { statusCode: rec.statusCode } : {}),
+    };
+  }
+  return {
+    name: 'UnknownError',
+    message: redactSensitiveText(String(err)),
+  };
+}{{/if}}
 
 export async function performVerifiedLogout(
   _env: AppEnv,

@@ -50,6 +50,24 @@ describe('create-web-starter CLI config and flags', () => {
     const help = runCli(['--help']);
     expect(help.status).toBe(0);
     expect(help.stdout).toContain('--primary-db');
+    expect(help.stdout).toContain('--oauth');
+
+    const badOAuth = runCli(['my-app', '-b', 'express', '-d', 'postgres', '--oauth', 'facebook']);
+    expect(badOAuth.status).toBe(1);
+    expect(badOAuth.stderr).toContain('Invalid OAuth provider "facebook"');
+    expect(badOAuth.stderr).not.toContain('ZodError');
+
+    const dryOAuth = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--oauth',
+      'google,github',
+      '--dry-run',
+    ]);
+    expect(dryOAuth.status).toBe(0);
 
     const version = runCli(['--version']);
     expect(version.status).toBe(0);

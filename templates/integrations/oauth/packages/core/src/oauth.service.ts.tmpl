@@ -1,0 +1,631 @@
+import crypto from 'node:crypto';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import { getOAuthCallbackOrigin } from '{{PROJECT_SCOPE}}/config';
+import type { OAuthAccountDto, OAuthProvider, UserDto } from '{{PROJECT_SCOPE}}/validation';
+import type { AuthRequestMeta, AuthService } from './auth.service.js';
+import { ConflictError, NotFoundError, UnauthorizedError, ValidationError } from './errors.js';
+import {
+  OAuthProviderError,
+  createFetchOAuthHttpClient,
+  type OAuthHttpClient,
+} from './oauth-http-client.js';
+import type {
+  OAuthAccountRepository,
+  OAuthStateRepository,
+  UserRepository,
+} from './ports.js';{{#if HAS_GITHUB_OAUTH}}
+import { GitHubOAuthAdapter, type GitHubOAuthConfig } from './providers/github.js';{{/if}}{{#if HAS_GOOGLE_OAUTH}}
+import { GoogleOAuthAdapter, type GoogleOAuthConfig } from './providers/google.js';{{/if}}
+import { OAUTH_TX_TTL_MS } from './security.js';
+
+const PKCE_HKDF_INFO = Buffer.from('web-starter:oauth-pkce:v1', 'utf8');
+const SEAL_VERSION = 'v1';
+
+export interface OAuthProfile {
+  provider: OAuthProvider;
+  providerAccountId: string;
+  email: string;
+  name: string;
+}
+
+export interface OAuthProviderAdapter {
+  readonly provider: OAuthProvider;
+  readonly requiresNonce: boolean;
+  buildAuthorizationUrl(params: {
+    state: string;
+    codeChallenge: string;
+    nonce: string | null;
+    redirectUri: string;
+  }): string;
+  exchangeAndVerify(input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+    expectedNonceHash: string | null;
+  }): Promise<OAuthProfile>;
+}
+
+export function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function timingSafeEqualHex(expectedHex: string, actualHex: string): boolean {
+  if (expectedHex.length !== actualHex.length) {
+    return false;
+  }
+  const a = Buffer.from(expectedHex, 'utf8');
+  const b = Buffer.from(actualHex, 'utf8');
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Derives a 32-byte AES-256-GCM key via HKDF-SHA-256 over the decoded 32-byte secret buffer.
+ */
+export function derivePkceKey(oauthStateSecretHex: string): Buffer {
+  if (!/^[0-9a-fA-F]{64}$/.test(oauthStateSecretHex)) {
+    throw new Error('OAUTH_STATE_SECRET must be 64 hex characters (32 decoded bytes)');
+  }
+  const keyMaterial = Buffer.from(oauthStateSecretHex, 'hex');
+  if (keyMaterial.length !== 32) {
+    throw new Error('OAUTH_STATE_SECRET must decode to exactly 32 bytes');
+  }
+  return Buffer.from(crypto.hkdfSync('sha256', keyMaterial, Buffer.alloc(0), PKCE_HKDF_INFO, 32));
+}
+
+export function sealCodeVerifier(codeVerifier: string, pkceKey: Buffer, aad: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', pkceKey, iv);
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(codeVerifier, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${SEAL_VERSION}:${iv.toString('base64url')}:${authTag.toString('base64url')}:${ciphertext.toString('base64url')}`;
+}
+
+export function unsealCodeVerifier(sealed: string, pkceKey: Buffer, aad: string): string {
+  const parts = sealed.split(':');
+  if (parts.length !== 4 || parts[0] !== SEAL_VERSION) {
+    throw new Error('Invalid sealed PKCE verifier format');
+  }
+  const iv = Buffer.from(parts[1], 'base64url');
+  const authTag = Buffer.from(parts[2], 'base64url');
+  const ciphertext = Buffer.from(parts[3], 'base64url');
+  if (iv.length !== 12 || authTag.length !== 16) {
+    throw new Error('Invalid sealed PKCE verifier parameters');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', pkceKey, iv);
+  decipher.setAAD(Buffer.from(aad, 'utf8'));
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+function buildStateAad(stateHash: string, provider: OAuthProvider, txTokenHash: string): string {
+  return `${stateHash}:${provider}:${txTokenHash}`;
+}
+
+function createPkceChallenge(codeVerifier: string): string {
+  return crypto.createHash('sha256').update(codeVerifier, 'utf8').digest('base64url');
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function sanitizeSafeReturnPath(
+  raw: string | undefined,
+  appOrigin: string,
+  fallback = '/dashboard'
+): string {
+  if (!raw || typeof raw !== 'string') {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/')) {
+    return fallback;
+  }
+
+  let decoded = trimmed;
+  for (let i = 0; i < 3; i += 1) {
+    if (
+      hasControlCharacters(decoded) ||
+      decoded.includes('\\') ||
+      decoded.startsWith('//') ||
+      decoded.includes('@') ||
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)
+    ) {
+      return fallback;
+    }
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return fallback;
+    }
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+
+  try {
+    const base = new URL(appOrigin);
+    const resolved = new URL(trimmed, base);
+    if (resolved.origin !== base.origin || resolved.pathname.startsWith('//')) {
+      return fallback;
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+export type OAuthCallbackResult =
+  | {
+      outcome: 'authenticated';
+      user: UserDto;
+      rawToken: string;
+      csrfToken: string;
+      expiresAt: Date;
+      returnTo: string;
+    }
+  | {
+      outcome: 'linked';
+      provider: OAuthProvider;
+      returnTo: string;
+    }
+  | {
+      outcome: 'error';
+      errorCode:
+        | 'oauth_cancelled'
+        | 'oauth_failed'
+        | 'invalid_state'
+        | 'unverified_email'
+        | 'provider_unavailable'
+        | 'account_exists'
+        | 'provider_already_linked'
+        | 'already_linked_same_provider'
+        | 'link_session_mismatch';
+      returnTo: string;
+      clearTxCookie: boolean;
+    };
+
+export interface OAuthServiceOptions {
+  httpClient?: OAuthHttpClient;
+  adapters?: Partial<Record<OAuthProvider, OAuthProviderAdapter>>;
+  now?: () => Date;{{#if HAS_GOOGLE_OAUTH}}
+  googleConfigOverrides?: Partial<GoogleOAuthConfig>;{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  githubConfigOverrides?: Partial<GitHubOAuthConfig>;{{/if}}
+}
+
+export class OAuthService {
+  private readonly pkceKey: Buffer;
+  private readonly adapters: Map<OAuthProvider, OAuthProviderAdapter>;
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly env: AppEnv,
+    private readonly users: UserRepository,
+    private readonly oauthAccounts: OAuthAccountRepository,
+    private readonly oauthStates: OAuthStateRepository,
+    private readonly auth: AuthService,
+    options: OAuthServiceOptions = {}
+  ) {
+    this.pkceKey = derivePkceKey(env.OAUTH_STATE_SECRET);
+    this.now = options.now ?? (() => new Date());
+    const httpClient = options.httpClient ?? createFetchOAuthHttpClient();
+
+    this.adapters = new Map();{{#if HAS_GOOGLE_OAUTH}}
+    this.adapters.set(
+      'google',
+      options.adapters?.google ??
+        new GoogleOAuthAdapter(
+          {
+            clientId: env.GOOGLE_CLIENT_ID,
+            clientSecret: env.GOOGLE_CLIENT_SECRET,
+            allowedAudiences: env.GOOGLE_ALLOWED_AUDIENCES,
+            ...options.googleConfigOverrides,
+          },
+          httpClient
+        )
+    );{{/if}}{{#if HAS_GITHUB_OAUTH}}
+    this.adapters.set(
+      'github',
+      options.adapters?.github ??
+        new GitHubOAuthAdapter(
+          {
+            clientId: env.GITHUB_CLIENT_ID,
+            clientSecret: env.GITHUB_CLIENT_SECRET,
+            ...options.githubConfigOverrides,
+          },
+          httpClient
+        )
+    );{{/if}}
+  }
+
+  getEnabledProviders(): OAuthProvider[] {
+    return Array.from(this.adapters.keys());
+  }
+
+  getCallbackUri(provider: OAuthProvider): string {
+    return `${getOAuthCallbackOrigin(this.env)}/api/v1/auth/oauth/${provider}/callback`;
+  }
+
+  private requireAdapter(provider: string): OAuthProviderAdapter {
+    const adapter = this.adapters.get(provider as OAuthProvider);
+    if (!adapter) {
+      throw new NotFoundError(`OAuth provider "${provider}" is not enabled`);
+    }
+    return adapter;
+  }
+
+  async startLogin(input: {
+    provider: string;
+    returnTo?: string;
+  }): Promise<{ authorizationUrl: string; txToken: string }> {
+    const adapter = this.requireAdapter(input.provider);
+    const safeReturnTo = sanitizeSafeReturnPath(input.returnTo, this.env.APP_ORIGIN, '/dashboard');
+    return this.createTransaction(adapter, 'login', null, safeReturnTo);
+  }
+
+  async startLink(input: {
+    provider: string;
+    userId: string;
+    returnTo?: string;
+  }): Promise<{ authorizationUrl: string; txToken: string }> {
+    const adapter = this.requireAdapter(input.provider);
+    const safeReturnTo = sanitizeSafeReturnPath(
+      input.returnTo,
+      this.env.APP_ORIGIN,
+      '/settings/security'
+    );
+    return this.createTransaction(adapter, 'link', input.userId, safeReturnTo);
+  }
+
+  private async createTransaction(
+    adapter: OAuthProviderAdapter,
+    mode: 'login' | 'link',
+    linkingUserId: string | null,
+    returnTo: string
+  ): Promise<{ authorizationUrl: string; txToken: string }> {
+    const now = this.now();
+    const rawState = crypto.randomBytes(32).toString('base64url');
+    const rawTxToken = crypto.randomBytes(32).toString('base64url');
+    const codeVerifier = crypto.randomBytes(32).toString('base64url');
+    const codeChallenge = createPkceChallenge(codeVerifier);
+    const rawNonce = adapter.requiresNonce ? crypto.randomBytes(32).toString('base64url') : null;
+
+    const stateHash = sha256Hex(rawState);
+    const txTokenHash = sha256Hex(rawTxToken);
+    const nonceHash = rawNonce ? sha256Hex(rawNonce) : null;
+    const aad = buildStateAad(stateHash, adapter.provider, txTokenHash);
+    const sealedCodeVerifier = sealCodeVerifier(codeVerifier, this.pkceKey, aad);
+
+    await this.oauthStates.create({
+      stateHash,
+      txTokenHash,
+      provider: adapter.provider,
+      sealedCodeVerifier,
+      nonceHash,
+      mode,
+      linkingUserId,
+      returnTo,
+      expiresAt: new Date(now.getTime() + OAUTH_TX_TTL_MS),
+    });
+
+    // Opportunistic expired state cleanup for PostgreSQL (no-op overhead for MongoDB TTL)
+    await this.oauthStates.deleteExpired(now).catch(() => undefined);
+
+    const authorizationUrl = adapter.buildAuthorizationUrl({
+      state: rawState,
+      codeChallenge,
+      nonce: rawNonce,
+      redirectUri: this.getCallbackUri(adapter.provider),
+    });
+
+    return { authorizationUrl, txToken: rawTxToken };
+  }
+
+  async handleCallback(input: {
+    provider: string;
+    code?: string;
+    state?: string;
+    error?: string;
+    txCookie?: string;
+    activeSessionUserId?: string;
+    meta?: AuthRequestMeta;
+  }): Promise<OAuthCallbackResult> {
+    let adapter: OAuthProviderAdapter;
+    try {
+      adapter = this.requireAdapter(input.provider);
+    } catch {
+      return {
+        outcome: 'error',
+        errorCode: 'oauth_failed',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    if (input.error) {
+      return {
+        outcome: 'error',
+        errorCode: input.error === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    if (!input.code || !input.state) {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    const now = this.now();
+    const stateHash = sha256Hex(input.state);
+
+    // Step 1: Non-consuming lookup to validate transaction cookie binding before deletion.
+    const pending = await this.oauthStates.findPendingByStateHash({
+      stateHash,
+      provider: adapter.provider,
+    });
+    if (!pending || pending.expiresAt <= now) {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    // Step 2: Constant-time cookie hash verification; mismatch MUST NOT consume the valid transaction.
+    if (!input.txCookie) {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: '/login',
+        clearTxCookie: false,
+      };
+    }
+    const txTokenHash = sha256Hex(input.txCookie);
+    if (!timingSafeEqualHex(pending.txTokenHash, txTokenHash)) {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: '/login',
+        clearTxCookie: false,
+      };
+    }
+
+    // Step 3: Atomically consume state re-checking all bindings against TOCTOU races.
+    const consumed = await this.oauthStates.consumeValid({
+      stateHash,
+      provider: adapter.provider,
+      txTokenHash,
+      now,
+    });
+    if (!consumed) {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    const errorFallback = consumed.mode === 'link' ? '/settings/security' : '/login';
+
+    // Step 4: Unseal PKCE codeVerifier using HKDF-derived key and bound AAD.
+    let codeVerifier: string;
+    try {
+      codeVerifier = unsealCodeVerifier(
+        consumed.sealedCodeVerifier,
+        this.pkceKey,
+        buildStateAad(stateHash, adapter.provider, txTokenHash)
+      );
+    } catch {
+      return {
+        outcome: 'error',
+        errorCode: 'invalid_state',
+        returnTo: errorFallback,
+        clearTxCookie: true,
+      };
+    }
+
+    // Step 5: Exchange authorization code and verify provider identity.
+    let profile: OAuthProfile;
+    try {
+      profile = await adapter.exchangeAndVerify({
+        code: input.code,
+        codeVerifier,
+        redirectUri: this.getCallbackUri(adapter.provider),
+        expectedNonceHash: consumed.nonceHash,
+      });
+    } catch (err) {
+      if (err instanceof OAuthProviderError) {
+        const mapped =
+          err.code === 'unverified_email'
+            ? 'unverified_email'
+            : err.code === 'provider_unavailable'
+              ? 'provider_unavailable'
+              : 'oauth_failed';
+        return {
+          outcome: 'error',
+          errorCode: mapped,
+          returnTo: errorFallback,
+          clearTxCookie: true,
+        };
+      }
+      return {
+        outcome: 'error',
+        errorCode: 'provider_unavailable',
+        returnTo: errorFallback,
+        clearTxCookie: true,
+      };
+    }
+
+    // Step 6a: Explicit authenticated account linking.
+    if (consumed.mode === 'link') {
+      if (
+        !input.activeSessionUserId ||
+        !consumed.linkingUserId ||
+        input.activeSessionUserId !== consumed.linkingUserId
+      ) {
+        return {
+          outcome: 'error',
+          errorCode: 'link_session_mismatch',
+          returnTo: '/settings/security',
+          clearTxCookie: true,
+        };
+      }
+
+      const linkResult = await this.oauthAccounts.createForExistingUser({
+        userId: consumed.linkingUserId,
+        provider: adapter.provider,
+        providerAccountId: profile.providerAccountId,
+        email: profile.email.toLowerCase(),
+      });
+
+      if (linkResult.status === 'conflict_provider_linked') {
+        return {
+          outcome: 'error',
+          errorCode: 'provider_already_linked',
+          returnTo: '/settings/security',
+          clearTxCookie: true,
+        };
+      }
+      if (linkResult.status === 'conflict_already_linked_same_provider') {
+        return {
+          outcome: 'error',
+          errorCode: 'already_linked_same_provider',
+          returnTo: '/settings/security',
+          clearTxCookie: true,
+        };
+      }
+
+      return {
+        outcome: 'linked',
+        provider: adapter.provider,
+        returnTo: sanitizeSafeReturnPath(
+          consumed.returnTo,
+          this.env.APP_ORIGIN,
+          '/settings/security'
+        ),
+      };
+    }
+
+    // Step 6b: Login or passwordless account creation (no automatic email linking).
+    const existing = await this.oauthAccounts.findByProviderAccount(
+      adapter.provider,
+      profile.providerAccountId
+    );
+    if (existing) {
+      await this.oauthAccounts
+        .clearStalePendingOAuth({
+          userId: existing.user.id,
+          provider: adapter.provider,
+          providerAccountId: profile.providerAccountId,
+          now,
+        })
+        .catch(() => undefined);
+
+      const session = await this.auth.issueSessionForOAuthUser(existing.user, input.meta);
+      return {
+        outcome: 'authenticated',
+        ...session,
+        returnTo: sanitizeSafeReturnPath(consumed.returnTo, this.env.APP_ORIGIN, '/dashboard'),
+      };
+    }
+
+    const reconciled = await this.oauthAccounts.createOrReconcileOAuthUser({
+      provider: adapter.provider,
+      providerAccountId: profile.providerAccountId,
+      email: profile.email.toLowerCase(),
+      name: profile.name,
+      now,
+    });
+
+    if (reconciled.status === 'conflict_existing_account') {
+      return {
+        outcome: 'error',
+        errorCode: 'account_exists',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+    if (reconciled.status === 'conflict_provider_linked') {
+      return {
+        outcome: 'error',
+        errorCode: 'provider_already_linked',
+        returnTo: '/login',
+        clearTxCookie: true,
+      };
+    }
+
+    const session = await this.auth.issueSessionForOAuthUser(reconciled.user, input.meta);
+    return {
+      outcome: 'authenticated',
+      ...session,
+      returnTo: sanitizeSafeReturnPath(consumed.returnTo, this.env.APP_ORIGIN, '/dashboard'),
+    };
+  }
+
+  async listAccounts(userId: string): Promise<{
+    hasPassword: boolean;
+    accounts: OAuthAccountDto[];
+    enabledProviders: OAuthProvider[];
+  }> {
+    const user = await this.users.findById(userId);
+    if (!user) {
+      throw new UnauthorizedError('User not found');
+    }
+    const accounts = await this.oauthAccounts.listByUserId(userId);
+    return {
+      hasPassword: Boolean(user.hasPassword),
+      accounts,
+      enabledProviders: this.getEnabledProviders(),
+    };
+  }
+
+  async unlinkProvider(userId: string, providerInput: string): Promise<void> {
+    if (!this.adapters.has(providerInput as OAuthProvider)) {
+      throw new ValidationError(`Unsupported OAuth provider "${providerInput}"`);
+    }
+    const provider = providerInput as OAuthProvider;
+
+    const user = await this.users.findById(userId);
+    if (!user) {
+      throw new UnauthorizedError('User not found');
+    }
+
+    const accounts = await this.oauthAccounts.listByUserId(userId);
+    const hasProvider = accounts.some((acct) => acct.provider === provider);
+    if (!hasProvider) {
+      throw new NotFoundError(`No linked ${provider} account found`);
+    }
+
+    const remainingLinkedAccounts = accounts.length - 1;
+    // Anti-lockout: allow unlinking if user has a password OR retains at least one other provider.
+    if (!user.hasPassword && remainingLinkedAccounts === 0) {
+      throw new ConflictError(
+        'Cannot unlink your only sign-in method. Link another provider before removing this one.'
+      );
+    }
+
+    const deleted = await this.oauthAccounts.deleteByUserAndProvider(userId, provider);
+    if (!deleted) {
+      throw new NotFoundError(`No linked ${provider} account found`);
+    }
+  }
+}

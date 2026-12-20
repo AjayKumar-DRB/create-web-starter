@@ -19,9 +19,10 @@ export function createMongoRepositories() {
         id: String(user._id),
         email: user.email,
         name: user.name,
-        passwordHash: user.passwordHash,
+        passwordHash: user.passwordHash{{#if PRIMARY_MONGODB_WITH_OAUTH}} ?? null{{/if}},
         role: user.role as UserRole,
-        createdAt: user.createdAt.toISOString(),
+        createdAt: user.createdAt.toISOString(),{{#if PRIMARY_MONGODB_WITH_OAUTH}}
+        hasPassword: user.passwordHash !== null && user.passwordHash !== undefined,{{/if}}
       };
     },
 
@@ -34,14 +35,15 @@ export function createMongoRepositories() {
         email: user.email,
         name: user.name,
         role: user.role as UserRole,
-        createdAt: user.createdAt.toISOString(),
+        createdAt: user.createdAt.toISOString(),{{#if PRIMARY_MONGODB_WITH_OAUTH}}
+        hasPassword: user.passwordHash !== null && user.passwordHash !== undefined,{{/if}}
       };
     },
 
     async create(input: {
       email: string;
       name: string;
-      passwordHash: string;
+      passwordHash: {{#if PRIMARY_MONGODB_WITH_OAUTH}}string | null{{else}}string{{/if}};
       role: UserRole;
     }): Promise<UserDto> {
       await ensureMongoConnected();
@@ -56,7 +58,8 @@ export function createMongoRepositories() {
         email: created.email,
         name: created.name,
         role: created.role as UserRole,
-        createdAt: created.createdAt.toISOString(),
+        createdAt: created.createdAt.toISOString(),{{#if PRIMARY_MONGODB_WITH_OAUTH}}
+        hasPassword: created.passwordHash !== null && created.passwordHash !== undefined,{{/if}}
       };
     },
   };
@@ -112,7 +115,8 @@ export function createMongoRepositories() {
           email: user.email,
           name: user.name,
           role: user.role as UserRole,
-          createdAt: user.createdAt.toISOString(),
+          createdAt: user.createdAt.toISOString(),{{#if PRIMARY_MONGODB_WITH_OAUTH}}
+          hasPassword: user.passwordHash !== null && user.passwordHash !== undefined,{{/if}}
         },
       };
     },

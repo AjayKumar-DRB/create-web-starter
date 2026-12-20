@@ -1,9 +1,182 @@
-import { z } from 'zod';
+{{#if HAS_OAUTH}}import net from 'node:net';
+import { parse as parseDomain } from 'tldts';
+{{/if}}import { z } from 'zod';
 import { loadWorkspaceEnv, resetWorkspaceEnvState } from '{{PROJECT_SCOPE}}/config/load-env';
 
 export { loadWorkspaceEnv, resetWorkspaceEnvState };
 
-export const DEV_DEFAULT_SESSION_SECRET = 'dev-only-session-secret-change-me';
+export const DEV_DEFAULT_SESSION_SECRET = 'dev-only-session-secret-change-me';{{#if HAS_OAUTH}}
+export const OAUTH_STATE_SECRET_PLACEHOLDER = 'replace-with-64-hex-chars-from-openssl-rand-hex-32';
+export type SiteRelationship = 'same-origin' | 'same-site' | 'cross-site';
+
+const OAUTH_PLACEHOLDER_PATTERNS = [
+  'replace-with-',
+  'changeme',
+  'change-me',
+  'your-google-',
+  'your-github-',
+  'placeholder',
+];
+
+function isPlaceholderValue(value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  return OAUTH_PLACEHOLDER_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+function normalizeHostForSiteComparison(hostname: string): string {
+  return hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+}
+
+/**
+ * Schemeful, Public Suffix List-aware site equality check (WHATWG Fetch semantics).
+ * Rejects last-two-label shortcuts that fail on `.co.uk`, `.github.io`, IPs, or scheme mismatches.
+ */
+export function evaluateSiteRelationship(originA: string, originB: string): SiteRelationship {
+  const urlA = new URL(originA);
+  const urlB = new URL(originB);
+  if (
+    (urlA.protocol !== 'http:' && urlA.protocol !== 'https:') ||
+    (urlB.protocol !== 'http:' && urlB.protocol !== 'https:')
+  ) {
+    return 'cross-site';
+  }
+  if (urlA.origin === urlB.origin) {
+    return 'same-origin';
+  }
+  if (urlA.protocol !== urlB.protocol) {
+    return 'cross-site';
+  }
+
+  const hostA = normalizeHostForSiteComparison(urlA.hostname);
+  const hostB = normalizeHostForSiteComparison(urlB.hostname);
+  if (!hostA || !hostB) {
+    return 'cross-site';
+  }
+  if (hostA === 'localhost' && hostB === 'localhost') {
+    return 'same-site';
+  }
+  if (hostA === 'localhost' || hostB === 'localhost') {
+    return 'cross-site';
+  }
+  if (net.isIP(hostA) !== 0 || net.isIP(hostB) !== 0) {
+    return hostA === hostB ? 'same-site' : 'cross-site';
+  }
+
+  const parsedA = parseDomain(hostA, { allowPrivateDomains: true });
+  const parsedB = parseDomain(hostB, { allowPrivateDomains: true });
+  if (!parsedA.domain || !parsedB.domain) {
+    return 'cross-site';
+  }
+  return parsedA.domain === parsedB.domain ? 'same-site' : 'cross-site';
+}
+
+export function validateCookieDomain(
+  rawCookieDomain: string,
+  appOrigin: string,
+  apiPublicUrl?: string
+): string {
+  const trimmed = rawCookieDomain.trim().toLowerCase();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.startsWith('..') || trimmed.endsWith('.')) {
+    throw new Error(
+      'COOKIE_DOMAIN must be a valid parent domain hostname without whitespace or invalid dots'
+    );
+  }
+  const normalized = trimmed.startsWith('.') ? trimmed.slice(1) : trimmed;
+  if (!normalized || normalized === 'localhost' || net.isIP(normalized) !== 0) {
+    throw new Error(
+      'COOKIE_DOMAIN cannot be localhost or an IP address (leave blank for host-only cookies)'
+    );
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(normalized)) {
+    throw new Error(`COOKIE_DOMAIN "${rawCookieDomain}" is not a valid domain name`);
+  }
+
+  const parsed = parseDomain(normalized, { allowPrivateDomains: true });
+  if (!parsed.domain || parsed.publicSuffix === normalized) {
+    throw new Error(`COOKIE_DOMAIN "${rawCookieDomain}" cannot be a public suffix`);
+  }
+
+  const hostsToCheck = [normalizeHostForSiteComparison(new URL(appOrigin).hostname)];
+  if (apiPublicUrl) {
+    hostsToCheck.push(normalizeHostForSiteComparison(new URL(apiPublicUrl).hostname));
+  }
+  for (const host of hostsToCheck) {
+    if (host !== normalized && !host.endsWith(`.${normalized}`)) {
+      throw new Error(
+        `COOKIE_DOMAIN "${rawCookieDomain}" must be a parent domain matching "${host}"`
+      );
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Validates that OAUTH_STATE_SECRET is a 64-character hexadecimal string (32 decoded bytes).
+ * Note: format validation checks encoding, length, and trivial repeated-byte patterns only;
+ * it cannot reliably measure cryptographic entropy—always generate with a CSPRNG (`openssl rand -hex 32`).
+ */
+export function validateOAuthStateSecret(raw: string | undefined): string {
+  if (!raw || raw.trim().length === 0) {
+    throw new Error(
+      'OAUTH_STATE_SECRET is required when OAuth is enabled. Generate 32 random bytes as 64 hex chars with `openssl rand -hex 32`.'
+    );
+  }
+  if (isPlaceholderValue(raw)) {
+    throw new Error(
+      'OAUTH_STATE_SECRET cannot use a placeholder value. Generate 64 hex chars with `openssl rand -hex 32`.'
+    );
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new Error(
+      'OAUTH_STATE_SECRET must be exactly 64 hexadecimal characters (32 decoded random bytes, generated via `openssl rand -hex 32`).'
+    );
+  }
+  const decoded = Buffer.from(raw, 'hex');
+  if (decoded.length !== 32) {
+    throw new Error('OAUTH_STATE_SECRET must decode to exactly 32 bytes.');
+  }
+  const uniqueBytes = new Set(decoded);
+  const repeatsTwoBytes = decoded.every((byte, idx) => byte === decoded[idx % 2]);
+  if (uniqueBytes.size === 1 || repeatsTwoBytes) {
+    throw new Error(
+      'OAUTH_STATE_SECRET cannot use obvious repeated-byte patterns. Generate it with `openssl rand -hex 32`.'
+    );
+  }
+  return raw.toLowerCase();
+}
+
+export function validateProviderCredential(
+  raw: string | undefined,
+  fieldName: string,
+  hint: string
+): string {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) {
+    throw new Error(`${fieldName} is required. ${hint}`);
+  }
+  if (isPlaceholderValue(trimmed)) {
+    throw new Error(`${fieldName} cannot use a placeholder value. ${hint}`);
+  }
+  return trimmed;
+}{{#if HAS_GOOGLE_OAUTH}}
+
+function parseCommaSeparatedList(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed) {
+      seen.add(trimmed);
+    }
+  }
+  return Array.from(seen);
+}{{/if}}{{/if}}
 
 const DISALLOWED_PRODUCTION_SECRETS = new Set([
   DEV_DEFAULT_SESSION_SECRET,
@@ -55,7 +228,16 @@ function parseHttpOriginsList(raw: string): string[] {
     origins.add(parsed.origin);
   }
   return Array.from(origins);
-}
+}{{#if HAS_OAUTH}}
+
+export function getOAuthCallbackOrigin(
+  env: Pick<AppEnv, 'AUTH_DEPLOYMENT_MODE' | 'APP_ORIGIN' | 'API_PUBLIC_URL'>
+): string {
+  if (env.AUTH_DEPLOYMENT_MODE === 'cross-origin' && env.API_PUBLIC_URL) {
+    return new URL(env.API_PUBLIC_URL).origin;
+  }
+  return new URL(env.APP_ORIGIN).origin;
+}{{/if}}
 
 export type TrustProxyValue = boolean | number;
 
@@ -111,7 +293,21 @@ const BaseEnvSchema = z.object({
     }, 'APP_ORIGIN must use http:// or https://')
     .default('http://localhost:3000'),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
-  COOKIE_DOMAIN: z.string().optional(),
+  COOKIE_DOMAIN: z.string().optional(),{{#if HAS_OAUTH}}
+  API_PUBLIC_URL: z
+    .string()
+    .url()
+    .refine((val) => {
+      const p = new URL(val).protocol;
+      return p === 'http:' || p === 'https:';
+    }, 'API_PUBLIC_URL must use http:// or https://')
+    .optional(),
+  OAUTH_STATE_SECRET: z.string().optional(),{{/if}}{{#if HAS_GOOGLE_OAUTH}}
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_ALLOWED_AUDIENCES: z.string().optional(),{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  GITHUB_CLIENT_ID: z.string().optional(),
+  GITHUB_CLIENT_SECRET: z.string().optional(),{{/if}}
   TRUST_PROXY: z
     .unknown()
     .optional()
@@ -197,7 +393,126 @@ const EnvSchema = BaseEnvSchema.superRefine((data, ctx) => {
         message: 'RATE_LIMIT_HMAC_SECRET must be at least 32 characters when configured',
       });
     }
+  }{{#if HAS_OAUTH}}
+
+  try {
+    validateOAuthStateSecret(data.OAUTH_STATE_SECRET);
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['OAUTH_STATE_SECRET'],
+      message: err instanceof Error ? err.message : 'Invalid OAUTH_STATE_SECRET',
+    });
   }
+
+  let effectiveApiPublicUrl = data.APP_ORIGIN;
+  if (data.AUTH_DEPLOYMENT_MODE === 'cross-origin') {
+    if (!data.API_PUBLIC_URL || !data.API_PUBLIC_URL.trim()) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['API_PUBLIC_URL'],
+        message:
+          'API_PUBLIC_URL is required when AUTH_DEPLOYMENT_MODE=cross-origin with OAuth enabled (e.g., https://api.example.com).',
+      });
+    } else {
+      try {
+        effectiveApiPublicUrl = new URL(data.API_PUBLIC_URL).origin;
+      } catch {
+        return;
+      }
+    }
+  } else if (data.API_PUBLIC_URL && data.API_PUBLIC_URL.trim()) {
+    try {
+      effectiveApiPublicUrl = new URL(data.API_PUBLIC_URL).origin;
+    } catch {
+      return;
+    }
+  }
+
+  let siteRelation: SiteRelationship = 'cross-site';
+  try {
+    siteRelation = evaluateSiteRelationship(data.APP_ORIGIN, effectiveApiPublicUrl);
+  } catch {
+    return;
+  }
+  if (data.AUTH_DEPLOYMENT_MODE === 'cross-origin' && siteRelation === 'cross-site') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['API_PUBLIC_URL'],
+      message:
+        'Cross-site OAuth deployments are unsupported because modern browsers block/partition third-party cookies. Use AUTH_DEPLOYMENT_MODE=same-origin (Next.js /api proxy) or same-site subdomains sharing scheme and registrable domain.',
+    });
+  }
+
+  if (data.COOKIE_DOMAIN !== undefined && data.COOKIE_DOMAIN.trim().length > 0) {
+    try {
+      validateCookieDomain(
+        data.COOKIE_DOMAIN,
+        data.APP_ORIGIN,
+        data.AUTH_DEPLOYMENT_MODE === 'cross-origin' ? effectiveApiPublicUrl : undefined
+      );
+    } catch (err) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['COOKIE_DOMAIN'],
+        message: err instanceof Error ? err.message : 'Invalid COOKIE_DOMAIN',
+      });
+    }
+  }{{/if}}{{#if HAS_GOOGLE_OAUTH}}
+
+  try {
+    validateProviderCredential(
+      data.GOOGLE_CLIENT_ID,
+      'GOOGLE_CLIENT_ID',
+      'Create an OAuth 2.0 Web Client ID in Google Cloud Console.'
+    );
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GOOGLE_CLIENT_ID'],
+      message: err instanceof Error ? err.message : 'Invalid GOOGLE_CLIENT_ID',
+    });
+  }
+  try {
+    validateProviderCredential(
+      data.GOOGLE_CLIENT_SECRET,
+      'GOOGLE_CLIENT_SECRET',
+      'Copy the client secret from Google Cloud Console into your backend .env.'
+    );
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GOOGLE_CLIENT_SECRET'],
+      message: err instanceof Error ? err.message : 'Invalid GOOGLE_CLIENT_SECRET',
+    });
+  }{{/if}}{{#if HAS_GITHUB_OAUTH}}
+
+  try {
+    validateProviderCredential(
+      data.GITHUB_CLIENT_ID,
+      'GITHUB_CLIENT_ID',
+      'Create an OAuth App in GitHub Developer Settings.'
+    );
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GITHUB_CLIENT_ID'],
+      message: err instanceof Error ? err.message : 'Invalid GITHUB_CLIENT_ID',
+    });
+  }
+  try {
+    validateProviderCredential(
+      data.GITHUB_CLIENT_SECRET,
+      'GITHUB_CLIENT_SECRET',
+      'Generate a client secret in GitHub Developer Settings and set it in your backend .env.'
+    );
+  } catch (err) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GITHUB_CLIENT_SECRET'],
+      message: err instanceof Error ? err.message : 'Invalid GITHUB_CLIENT_SECRET',
+    });
+  }{{/if}}
 
   const hasHttpsOrigin =
     data.APP_ORIGIN.toLowerCase().startsWith('https://') ||
@@ -246,9 +561,19 @@ const EnvSchema = BaseEnvSchema.superRefine((data, ctx) => {
   }
 }).transform((data) => ({
   ...data,
+  COOKIE_DOMAIN: data.COOKIE_DOMAIN?.trim()
+    ? data.COOKIE_DOMAIN.trim().toLowerCase().replace(/^\./, '')
+    : undefined,
   TRUSTED_PROXY_SECRET: data.TRUSTED_PROXY_SECRET?.trim() || undefined,
   RATE_LIMIT_HMAC_SECRET: data.RATE_LIMIT_HMAC_SECRET?.trim() || undefined,
-  SESSION_SECRET: data.SESSION_SECRET ?? DEV_DEFAULT_SESSION_SECRET,
+  SESSION_SECRET: data.SESSION_SECRET ?? DEV_DEFAULT_SESSION_SECRET,{{#if HAS_OAUTH}}
+  API_PUBLIC_URL: data.API_PUBLIC_URL ? new URL(data.API_PUBLIC_URL).origin : undefined,
+  OAUTH_STATE_SECRET: data.OAUTH_STATE_SECRET!.toLowerCase(),{{/if}}{{#if HAS_GOOGLE_OAUTH}}
+  GOOGLE_CLIENT_ID: data.GOOGLE_CLIENT_ID!.trim(),
+  GOOGLE_CLIENT_SECRET: data.GOOGLE_CLIENT_SECRET!.trim(),
+  GOOGLE_ALLOWED_AUDIENCES: parseCommaSeparatedList(data.GOOGLE_ALLOWED_AUDIENCES),{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  GITHUB_CLIENT_ID: data.GITHUB_CLIENT_ID!.trim(),
+  GITHUB_CLIENT_SECRET: data.GITHUB_CLIENT_SECRET!.trim(),{{/if}}
 }));
 
 export type AppEnv = z.infer<typeof EnvSchema>;

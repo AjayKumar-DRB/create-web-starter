@@ -62,6 +62,7 @@ In Separate mode there is **no root `package.json`** (`npm`/`pnpm` scripts live 
 - **Prisma `P1001` (server unreachable):** Ensure Docker containers are running (`node infrastructure/compose.mjs ps`) and verify host (`localhost` vs container hostname `postgres`) and port in `POSTGRES_URL`.
 - **Prisma `P2021` (table missing during `seed:admin`):** Run `pnpm db:migrate` (Monorepo) or `pnpm --dir backend db:migrate` (Separate) first, and check `POSTGRES_URL` database name matches `/<project-name>`.
 - **Production `SESSION_SECRET` startup error:** Production/HTTPS validation rejects missing, `<32`-char, placeholder, known-dev, or repeated-character secrets. Generate one with `openssl rand -hex 32`.
+- **OAuth startup errors (`OAUTH_STATE_SECRET`, `API_PUBLIC_URL`, `GOOGLE_*`, `GITHUB_*`):** Only emitted when generated with `--oauth`. `OAUTH_STATE_SECRET` requires 64 hex chars (32 decoded random bytes via `openssl rand -hex 32`; PowerShell: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`). Keep provider secrets strictly in backend `.env` (never `frontend/.env`), use `same-origin` or PSL-validated same-site `cross-origin` with `API_PUBLIC_URL`, and register `<origin>/api/v1/auth/oauth/<provider>/callback`.
 
 ## Skill Maintenance Rule
 

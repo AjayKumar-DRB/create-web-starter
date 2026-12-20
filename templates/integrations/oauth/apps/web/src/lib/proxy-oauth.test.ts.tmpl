@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import {
+  appendSetCookieHeaders,
+  isAllowedOAuthRedirectLocation,
+  matchEnabledOAuthRedirectRoute,
+} from './proxy-oauth';
+
+const PRIMARY_PROVIDER = {{#if HAS_GOOGLE_OAUTH}}'google'{{else}}'github'{{/if}} as const;
+const PRIMARY_AUTH_URL = {{#if HAS_GOOGLE_OAUTH}}'https://accounts.google.com/o/oauth2/v2/auth?state=abc'{{else}}'https://github.com/login/oauth/authorize?state=abc'{{/if}};
+
+describe('Next.js OAuth proxy helpers', () => {
+  it('preserves multiple Set-Cookie headers individually and fails loudly if getSetCookie missing', () => {
+    const upstream = new Headers();
+    upstream.append('set-cookie', 'ws_session=abc; Path=/; HttpOnly; SameSite=Lax');
+    upstream.append(
+      'set-cookie',
+      'ws_oauth_tx=; Path=/api/v1/auth/oauth; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax'
+    );
+
+    const out = new Headers();
+    appendSetCookieHeaders(upstream, out);
+    expect(out.getSetCookie()).toHaveLength(2);
+    expect(out.getSetCookie()[0]).toContain('ws_session=abc');
+    expect(out.getSetCookie()[1]).toContain('ws_oauth_tx=;');
+
+    const brokenHeaders = {} as Headers;
+    expect(() => appendSetCookieHeaders(brokenHeaders, new Headers())).toThrow(/getSetCookie/);
+  });
+
+  it('matches only exact enabled OAuth GET initiation and callback routes', () => {
+    expect(matchEnabledOAuthRedirectRoute('GET', ['auth', 'oauth', PRIMARY_PROVIDER])).toEqual({
+      kind: 'initiate',
+      provider: PRIMARY_PROVIDER,
+    });
+    expect(
+      matchEnabledOAuthRedirectRoute('GET', ['auth', 'oauth', PRIMARY_PROVIDER, 'callback'])
+    ).toEqual({
+      kind: 'callback',
+      provider: PRIMARY_PROVIDER,
+    });
+
+    expect(matchEnabledOAuthRedirectRoute('POST', ['auth', 'oauth', PRIMARY_PROVIDER])).toBeNull();
+    expect(
+      matchEnabledOAuthRedirectRoute('GET', ['auth', 'oauth', PRIMARY_PROVIDER, 'extra'])
+    ).toBeNull();
+    expect(
+      matchEnabledOAuthRedirectRoute('GET', ['auth', 'oauth', PRIMARY_PROVIDER, 'callback', 'x'])
+    ).toBeNull();
+    expect(matchEnabledOAuthRedirectRoute('GET', ['auth', 'oauth', 'unknown'])).toBeNull();
+  });
+
+  it('validates redirect Location strictly against provider endpoints and APP_ORIGIN', () => {
+    const initRoute = { kind: 'initiate' as const, provider: PRIMARY_PROVIDER };
+    const goodInit = PRIMARY_AUTH_URL;
+    expect(isAllowedOAuthRedirectLocation(initRoute, goodInit, { NODE_ENV: 'production' })).toBe(
+      true
+    );
+    expect(
+      isAllowedOAuthRedirectLocation(initRoute, 'https://evil.example/o/oauth2/v2/auth?state=abc', {
+        NODE_ENV: 'production',
+      })
+    ).toBe(false);
+    expect(
+      isAllowedOAuthRedirectLocation(initRoute, goodInit.replace('https://', 'http://'), {
+        NODE_ENV: 'production',
+      })
+    ).toBe(false);
+
+    const cbRoute = { kind: 'callback' as const, provider: PRIMARY_PROVIDER };
+    expect(
+      isAllowedOAuthRedirectLocation(cbRoute, 'http://localhost:3000/dashboard', {
+        APP_ORIGIN: 'http://localhost:3000',
+      })
+    ).toBe(true);
+    expect(
+      isAllowedOAuthRedirectLocation(cbRoute, 'https://evil.example/dashboard', {
+        APP_ORIGIN: 'http://localhost:3000',
+      })
+    ).toBe(false);
+  });
+});

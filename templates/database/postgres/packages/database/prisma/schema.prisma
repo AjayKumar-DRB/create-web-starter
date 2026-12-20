@@ -12,14 +12,15 @@ enum UserRole {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  email        String    @unique
-  name         String
-  passwordHash String
-  role         UserRole  @default(USER)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  sessions     Session[]
+  id            String         @id @default(cuid())
+  email         String         @unique
+  name          String
+  passwordHash  {{#if PRIMARY_POSTGRES_WITH_OAUTH}}String?{{else}}String{{/if}}
+  role          UserRole       @default(USER)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  sessions      Session[]{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+  oauthAccounts OAuthAccount[]{{/if}}
 }
 
 model Session {
@@ -36,7 +37,37 @@ model Session {
 
   @@index([userId])
   @@index([expiresAt])
+}{{#if PRIMARY_POSTGRES_WITH_OAUTH}}
+
+model OAuthAccount {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider          String
+  providerAccountId String
+  email             String
+  createdAt         DateTime @default(now())
+
+  @@unique([provider, providerAccountId])
+  @@unique([userId, provider])
+  @@index([userId])
 }
+
+model OAuthState {
+  id                 String   @id @default(cuid())
+  stateHash          String   @unique
+  txTokenHash        String
+  provider           String
+  sealedCodeVerifier String
+  nonceHash          String?
+  mode               String
+  linkingUserId      String?
+  returnTo           String
+  expiresAt          DateTime
+  createdAt          DateTime @default(now())
+
+  @@index([expiresAt])
+}{{/if}}
 
 model ThemeConfigRecord {
   id        String   @id @default("active")

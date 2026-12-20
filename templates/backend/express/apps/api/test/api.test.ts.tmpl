@@ -16,7 +16,20 @@ import {
   type StoredSession,
   type StoredUser,
 } from '{{PROJECT_SCOPE}}/core';
-import { createApp } from '../src/app.js';
+import { createApp } from '../src/app.js';{{#if HAS_OAUTH}}
+
+const OAUTH_TEST_ENV: Record<string, string> = {
+  OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',{{#if HAS_GOOGLE_OAUTH}}
+  GOOGLE_CLIENT_ID: 'google-client-id-test',
+  GOOGLE_CLIENT_SECRET: 'google-client-secret-test',{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  GITHUB_CLIENT_ID: 'github-client-id-test',
+  GITHUB_CLIENT_SECRET: 'github-client-secret-test',{{/if}}
+};
+const loadTestEnv = (overrides: Record<string, string | undefined> = {}) =>
+  loadEnv({ NODE_ENV: 'test', ...OAUTH_TEST_ENV, ...overrides });{{else}}
+
+const loadTestEnv = (overrides: Record<string, string | undefined> = {}) =>
+  loadEnv({ NODE_ENV: 'test', ...overrides });{{/if}}
 
 function createInMemoryContainer(): RuntimeContainer & {
   expireAllSessions(): void;
@@ -56,7 +69,12 @@ function createInMemoryContainer(): RuntimeContainer & {
         if (!u) return null;
         return { id: u.id, email: u.email, name: u.name, role: u.role, createdAt: u.createdAt };
       },
-      async create(input: { email: string; name: string; passwordHash: string; role: UserRole }) {
+      async create(input: {{#if HAS_OAUTH}}{
+        email: string;
+        name: string;
+        passwordHash: string | null;
+        role: UserRole;
+      }{{else}}{ email: string; name: string; passwordHash: string; role: UserRole }{{/if}}) {
         const id = `u_${seq++}`;
         const stored: StoredUser = {
           id,
@@ -113,7 +131,42 @@ function createInMemoryContainer(): RuntimeContainer & {
         activeTheme = config;
         return config;
       },
+    },{{#if HAS_OAUTH}}
+    oauthAccountRepo: {
+      async findByProviderAccount() {
+        return null;
+      },
+      async listByUserId() {
+        return [];
+      },
+      async countByUserId() {
+        return 0;
+      },
+      async clearStalePendingOAuth() {},
+      async createForExistingUser() {
+        return { status: 'conflict_provider_linked' as const };
+      },
+      async deleteByUserAndProvider() {
+        return false;
+      },
+      async createOrReconcileOAuthUser() {
+        return { status: 'conflict_existing_account' as const };
+      },
     },
+    oauthStateRepo: {
+      async create(input) {
+        return { id: `st_${seq++}`, ...input };
+      },
+      async findPendingByStateHash() {
+        return null;
+      },
+      async consumeValid() {
+        return null;
+      },
+      async deleteExpired() {
+        return 0;
+      },
+    },{{/if}}
     noteRepo: null,
     cache: new NoopCacheStore(),
     rateLimiter: new InMemoryRateLimiter(),
@@ -152,7 +205,7 @@ async function runExpressProxyProbe(
       },
     },
   };
-  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw, ...extraEnv });
+  const env = loadTestEnv({ TRUST_PROXY: trustProxyRaw, ...extraEnv });
   const { app } = createApp(container, env);
   const req = request(app)
     .post('/api/v1/auth/login')
@@ -175,7 +228,7 @@ function expectedRateLimitHmac(secret: string, identifier: string): string {
 describe('Express API Auth & Theme Contract', () => {
   it('enforces auth, RBAC, same-origin X-CSRF-Token, immediate DB role/delete checks, and logout', async () => {
     const container = createInMemoryContainer();
-    const { app, authService } = createApp(container);
+    const { app, authService } = createApp(container{{#if HAS_OAUTH}}, loadTestEnv(){{/if}});
 
     const reg = await request(app)
       .post('/api/v1/auth/register')
@@ -298,10 +351,7 @@ describe('Express API Auth & Theme Contract', () => {
   it('enforces IP spraying limits without sharing a global loopback bucket', async () => {
     // Multi-account password spray from one trusted IP hits 429; different accounts on loopback do NOT share a global bucket
     const sprayContainer = createInMemoryContainer();
-    const { app: sprayApp } = createApp(
-      sprayContainer,
-      loadEnv({ NODE_ENV: 'test', TRUST_PROXY: '1' })
-    );
+    const { app: sprayApp } = createApp(sprayContainer, loadTestEnv({ TRUST_PROXY: '1' }));
     for (let i = 0; i < 30; i++) {
       const res = await request(sprayApp)
         .post('/api/v1/auth/login')
@@ -318,7 +368,7 @@ describe('Express API Auth & Theme Contract', () => {
     const loopbackContainer = createInMemoryContainer();
     const { app: loopbackApp } = createApp(
       loopbackContainer,
-      loadEnv({ NODE_ENV: 'test', TRUST_PROXY: 'false' })
+      loadTestEnv({ TRUST_PROXY: 'false' })
     );
     for (let i = 0; i < 12; i++) {
       const res = await request(loopbackApp)
@@ -330,7 +380,7 @@ describe('Express API Auth & Theme Contract', () => {
 
   it('sets security headers, no-store, Vary: Origin, opt-in HSTS, and returns 400 for malformed JSON', async () => {
     const devContainer = createInMemoryContainer();
-    const { app: devApp } = createApp(devContainer);
+    const { app: devApp } = createApp(devContainer{{#if HAS_OAUTH}}, loadTestEnv(){{/if}});
 
     const badJson = await request(devApp)
       .post('/api/v1/auth/login')
@@ -346,7 +396,7 @@ describe('Express API Auth & Theme Contract', () => {
     expect(badJson.headers['strict-transport-security']).toBeUndefined();
 
     const prodDefaultContainer = createInMemoryContainer();
-    const prodDefaultEnv = loadEnv({
+    const prodDefaultEnv = loadTestEnv({
       NODE_ENV: 'production',
       APP_ORIGIN: 'https://app.example.com',
       CORS_ORIGIN: 'https://app.example.com',
@@ -357,7 +407,7 @@ describe('Express API Auth & Theme Contract', () => {
     expect(prodRes.headers['strict-transport-security']).toBe('max-age=31536000');
     expect(prodRes.headers['strict-transport-security']).not.toContain('includeSubDomains');
 
-    const prodSubdomainsEnv = loadEnv({
+    const prodSubdomainsEnv = loadTestEnv({
       NODE_ENV: 'production',
       APP_ORIGIN: 'https://app.example.com',
       CORS_ORIGIN: 'https://app.example.com',
@@ -371,10 +421,10 @@ describe('Express API Auth & Theme Contract', () => {
 
   it('enforces logout CSRF rules across all 6 session states in cross-origin mode', async () => {
     const container = createInMemoryContainer();
-    const env = loadEnv({
-      NODE_ENV: 'test',
+    const env = loadTestEnv({
       AUTH_DEPLOYMENT_MODE: 'cross-origin',
-      APP_ORIGIN: 'https://app.example.com',
+      APP_ORIGIN: 'https://app.example.com',{{#if HAS_OAUTH}}
+      API_PUBLIC_URL: 'https://api.example.com',{{/if}}
       CORS_ORIGIN: 'https://app.example.com',
     });
     const { app } = createApp(container, env);
@@ -455,7 +505,7 @@ describe('Express API Auth & Theme Contract', () => {
         },
       },
     };
-    const { app } = createApp(failingSecondary);
+    const { app } = createApp(failingSecondary{{#if HAS_OAUTH}}, loadTestEnv(){{/if}});
 
     const reg = await request(app)
       .post('/api/v1/auth/register')

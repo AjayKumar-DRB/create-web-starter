@@ -6,6 +6,7 @@ import { generateProject } from '@web-starter/generator-core';
 import {
   type BackendFramework,
   type DatabaseOption,
+  type OAuthProvider,
   type PrimaryDatabase,
   type ProjectStructure,
   resolveGeneratorConfig,
@@ -18,6 +19,7 @@ interface MatrixCase {
   database: DatabaseOption;
   primaryDatabase?: PrimaryDatabase;
   redis: boolean;
+  oauth?: OAuthProvider[];
 }
 
 const DB_CASES: Array<{
@@ -54,6 +56,59 @@ const MATRIX: MatrixCase[] = (() => {
       }
     }
   }
+  // Representative OAuth combinations (keeping base 32-config matrix untouched)
+  cases.push(
+    {
+      id: 'oa01-m-exp-pg-both',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'postgres',
+      redis: false,
+      oauth: ['google', 'github'],
+    },
+    {
+      id: 'oa02-m-nest-mongo-google',
+      structure: 'monorepo',
+      backend: 'nestjs',
+      database: 'mongodb',
+      redis: true,
+      oauth: ['google'],
+    },
+    {
+      id: 'oa03-m-exp-both-pg-gh',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'both',
+      primaryDatabase: 'postgres',
+      redis: false,
+      oauth: ['github'],
+    },
+    {
+      id: 'oa04-s-exp-pg-google',
+      structure: 'separate',
+      backend: 'express',
+      database: 'postgres',
+      redis: false,
+      oauth: ['google'],
+    },
+    {
+      id: 'oa05-s-nest-mongo-both',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'mongodb',
+      redis: false,
+      oauth: ['google', 'github'],
+    },
+    {
+      id: 'oa06-s-nest-both-m-gh',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'both',
+      primaryDatabase: 'mongodb',
+      redis: true,
+      oauth: ['github'],
+    }
+  );
   return cases;
 })();
 
@@ -81,9 +136,23 @@ function runCmd(
       if (code === 0) {
         resolve();
       } else {
-        const tail =
-          output.length > 7000 ? `${output.slice(0, 4500)}\n...\n${output.slice(-2500)}` : output;
-        reject(new Error(`${command} ${args.join(' ')} exited with ${code} in ${cwd}\n${tail}`));
+        let detail: string;
+        if (output.length > 16000) {
+          const lines = output.split(/\r?\n/);
+          const errLines: string[] = [];
+          for (let i = 0; i < lines.length; i++) {
+            if (/^\s*x\s/.test(lines[i])) {
+              errLines.push(...lines.slice(i, Math.min(lines.length, i + 10)), '---');
+            }
+          }
+          detail =
+            errLines.length > 0
+              ? `${errLines.join('\n')}\n...\n${output.slice(-2000)}`
+              : `${output.slice(0, 8000)}\n...\n${output.slice(-8000)}`;
+        } else {
+          detail = output;
+        }
+        reject(new Error(`${command} ${args.join(' ')} exited with ${code} in ${cwd}\n${detail}`));
       }
     });
     child.on('error', reject);
@@ -339,6 +408,46 @@ async function assertExclusions(
       throw new Error(`${item.id}: Redis artifact leaked when Redis disabled`);
     }
   }
+
+  const oauthList = item.oauth ?? [];
+  const hasOAuth = oauthList.length > 0;
+  const hasGoogle = oauthList.includes('google');
+  const hasGithub = oauthList.includes('github');
+  if (!hasOAuth) {
+    if (
+      backendEnvExample.includes('OAUTH_STATE_SECRET') ||
+      backendEnvExample.includes('GOOGLE_CLIENT_ID') ||
+      backendEnvExample.includes('GITHUB_CLIENT_ID')
+    ) {
+      throw new Error(`${item.id}: OAuth env key leaked when OAuth disabled`);
+    }
+  } else {
+    if (!backendEnvExample.includes('OAUTH_STATE_SECRET=')) {
+      throw new Error(`${item.id}: missing OAUTH_STATE_SECRET when OAuth enabled`);
+    }
+    if (hasGoogle !== backendEnvExample.includes('GOOGLE_CLIENT_ID=')) {
+      throw new Error(`${item.id}: GOOGLE_CLIENT_ID presence mismatch`);
+    }
+    if (hasGithub !== backendEnvExample.includes('GITHUB_CLIENT_ID=')) {
+      throw new Error(`${item.id}: GITHUB_CLIENT_ID presence mismatch`);
+    }
+    if (item.structure === 'separate') {
+      const feEnv = await fs.readFile(path.join(targetDir, 'frontend/.env.example'), 'utf8');
+      for (const secretKey of [
+        'OAUTH_STATE_SECRET',
+        'GOOGLE_CLIENT_ID',
+        'GOOGLE_CLIENT_SECRET',
+        'GITHUB_CLIENT_ID',
+        'GITHUB_CLIENT_SECRET',
+      ]) {
+        if (feEnv.includes(secretKey)) {
+          throw new Error(
+            `${item.id}: OAuth backend key ${secretKey} leaked into frontend/.env.example`
+          );
+        }
+      }
+    }
+  }
 }
 
 async function main() {
@@ -375,6 +484,7 @@ async function main() {
         database: item.database,
         primaryDatabase: item.primaryDatabase,
         redis: item.redis,
+        oauth: item.oauth,
         overwrite: true,
       });
 

@@ -1,0 +1,663 @@
+import crypto from 'node:crypto';{{#if HAS_GOOGLE_OAUTH}}
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';{{/if}}
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import type { OAuthAccountDto, OAuthProvider, UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { AuthService } from './auth.service.js';
+import { InMemoryRateLimiter } from './fallback.js';
+import { createFetchOAuthHttpClient{{#if HAS_GOOGLE_OAUTH}}, type OAuthHttpClient{{/if}} } from './oauth-http-client.js';
+import {
+  OAuthService,
+  derivePkceKey,
+  sanitizeSafeReturnPath,
+  sealCodeVerifier,
+  sha256Hex,
+  unsealCodeVerifier,
+} from './oauth.service.js';
+import type {
+  OAuthAccountRepository,
+  OAuthStateRepository,
+  SessionRepository,
+  StoredOAuthAccount,
+  StoredOAuthState,
+  StoredSession,
+  StoredUser,
+  UserRepository,
+} from './ports.js';{{#if HAS_GITHUB_OAUTH}}
+import { GitHubOAuthAdapter } from './providers/github.js';{{/if}}{{#if HAS_GOOGLE_OAUTH}}
+import { GoogleOAuthAdapter } from './providers/google.js';{{/if}}
+import { sanitizeErrorForLog, sanitizeUrlForLog } from './security.js';
+
+const SECRET_A = '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210';
+const SECRET_B = 'abcdef01234567890123456789abcdefabcdef01234567890123456789abcdef';
+
+function createTestEnv(overrides: Record<string, string> = {}) {
+  return loadEnv({
+    NODE_ENV: 'test',
+    APP_ORIGIN: 'http://localhost:3000',
+    CORS_ORIGIN: 'http://localhost:3000',
+    OAUTH_STATE_SECRET: SECRET_A,{{#if HAS_GOOGLE_OAUTH}}
+    GOOGLE_CLIENT_ID: 'google-client-id',
+    GOOGLE_CLIENT_SECRET: 'google-client-secret',{{/if}}{{#if HAS_GITHUB_OAUTH}}
+    GITHUB_CLIENT_ID: 'github-client-id',
+    GITHUB_CLIENT_SECRET: 'github-client-secret',{{/if}}
+    ...overrides,
+  });
+}
+
+function createInMemoryOAuthHarness() {
+  const users = new Map<string, StoredUser>();
+  const sessions = new Map<string, StoredSession>();
+  const states = new Map<string, StoredOAuthState>();
+  const accounts: StoredOAuthAccount[] = [];
+  let seq = 1;
+
+  const userRepo: UserRepository = {
+    async findByEmail(email) {
+      for (const u of users.values()) {
+        if (u.email === email.toLowerCase()) return u;
+      }
+      return null;
+    },
+    async findById(id) {
+      const u = users.get(id);
+      if (!u) return null;
+      return {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        role: u.role,
+        createdAt: u.createdAt,
+        hasPassword: u.passwordHash !== null,
+      };
+    },
+    async create(input) {
+      const id = `u_${seq++}`;
+      const stored: StoredUser = {
+        id,
+        email: input.email.toLowerCase(),
+        name: input.name,
+        passwordHash: input.passwordHash,
+        role: input.role,
+        createdAt: new Date().toISOString(),
+        hasPassword: input.passwordHash !== null,
+      };
+      users.set(id, stored);
+      return {
+        id: stored.id,
+        email: stored.email,
+        name: stored.name,
+        role: stored.role,
+        createdAt: stored.createdAt,
+        hasPassword: stored.hasPassword,
+      };
+    },
+  };
+
+  const sessionRepo: SessionRepository = {
+    async create(input) {
+      const record: StoredSession = {
+        id: `s_${seq++}`,
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        csrfToken: input.csrfToken,
+        expiresAt: input.expiresAt,
+        revokedAt: null,
+      };
+      sessions.set(input.tokenHash, record);
+      return record;
+    },
+    async findValidByTokenHash(tokenHash) {
+      const s = sessions.get(tokenHash);
+      if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+      const u = users.get(s.userId);
+      if (!u) return null;
+      return {
+        session: s,
+        user: {
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          role: u.role,
+          createdAt: u.createdAt,
+          hasPassword: u.passwordHash !== null,
+        },
+      };
+    },
+    async revokeByTokenHash(tokenHash) {
+      const s = sessions.get(tokenHash);
+      if (s) s.revokedAt = new Date();
+    },
+  };
+
+  const oauthStateRepo: OAuthStateRepository = {
+    async create(input) {
+      const row: StoredOAuthState = { id: `st_${seq++}`, ...input };
+      states.set(row.stateHash, row);
+      return row;
+    },
+    async findPendingByStateHash({ stateHash, provider }) {
+      const row = states.get(stateHash);
+      if (!row || row.provider !== provider) return null;
+      return { txTokenHash: row.txTokenHash, expiresAt: row.expiresAt };
+    },
+    async consumeValid({ stateHash, provider, txTokenHash, now }) {
+      const row = states.get(stateHash);
+      if (
+        !row ||
+        row.provider !== provider ||
+        row.txTokenHash !== txTokenHash ||
+        row.expiresAt <= now
+      ) {
+        return null;
+      }
+      states.delete(stateHash);
+      return row;
+    },
+    async deleteExpired(before) {
+      let deleted = 0;
+      for (const [key, val] of states.entries()) {
+        if (val.expiresAt <= before) {
+          states.delete(key);
+          deleted += 1;
+        }
+      }
+      return deleted;
+    },
+  };
+
+  const oauthAccountRepo: OAuthAccountRepository = {
+    async findByProviderAccount(provider, providerAccountId) {
+      const acct = accounts.find(
+        (a) => a.provider === provider && a.providerAccountId === providerAccountId
+      );
+      if (!acct) return null;
+      const u = users.get(acct.userId);
+      if (!u) return null;
+      const user: UserDto = {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        role: u.role,
+        createdAt: u.createdAt,
+        hasPassword: u.passwordHash !== null,
+      };
+      return { account: acct, user };
+    },
+    async listByUserId(userId): Promise<OAuthAccountDto[]> {
+      return accounts
+        .filter((a) => a.userId === userId)
+        .map((a) => ({ provider: a.provider, email: a.email, createdAt: a.createdAt }));
+    },
+    async countByUserId(userId) {
+      return accounts.filter((a) => a.userId === userId).length;
+    },
+    async clearStalePendingOAuth() {},
+    async createForExistingUser(input) {
+      if (
+        accounts.some(
+          (a) =>
+            a.provider === input.provider &&
+            a.providerAccountId === input.providerAccountId &&
+            a.userId !== input.userId
+        )
+      ) {
+        return { status: 'conflict_provider_linked' };
+      }
+      if (accounts.some((a) => a.userId === input.userId && a.provider === input.provider)) {
+        return { status: 'conflict_already_linked_same_provider' };
+      }
+      const created: StoredOAuthAccount = {
+        id: `oa_${seq++}`,
+        userId: input.userId,
+        provider: input.provider,
+        providerAccountId: input.providerAccountId,
+        email: input.email.toLowerCase(),
+        createdAt: new Date().toISOString(),
+      };
+      accounts.push(created);
+      return { status: 'linked', account: created };
+    },
+    async deleteByUserAndProvider(userId, provider) {
+      const idx = accounts.findIndex((a) => a.userId === userId && a.provider === provider);
+      if (idx === -1) return false;
+      accounts.splice(idx, 1);
+      return true;
+    },
+    async createOrReconcileOAuthUser(input) {
+      const existingAcct = accounts.find(
+        (a) => a.provider === input.provider && a.providerAccountId === input.providerAccountId
+      );
+      if (existingAcct) {
+        const u = users.get(existingAcct.userId)!;
+        return {
+          status: 'authenticated',
+          user: {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            role: u.role,
+            createdAt: u.createdAt,
+            hasPassword: u.passwordHash !== null,
+          },
+          account: existingAcct,
+          created: false,
+        };
+      }
+      for (const u of users.values()) {
+        if (u.email === input.email.toLowerCase()) {
+          return { status: 'conflict_existing_account' };
+        }
+      }
+      const user = await userRepo.create({
+        email: input.email,
+        name: input.name,
+        passwordHash: null,
+        role: 'USER',
+      });
+      const created: StoredOAuthAccount = {
+        id: `oa_${seq++}`,
+        userId: user.id,
+        provider: input.provider,
+        providerAccountId: input.providerAccountId,
+        email: input.email.toLowerCase(),
+        createdAt: new Date().toISOString(),
+      };
+      accounts.push(created);
+      return { status: 'authenticated', user, account: created, created: true };
+    },
+  };
+
+  const authService = new AuthService(userRepo, sessionRepo, new InMemoryRateLimiter(), {
+    rateLimitSecret: 'test-rate-limit-secret',
+  });
+
+  return {
+    users,
+    sessions,
+    states,
+    accounts,
+    userRepo,
+    oauthStateRepo,
+    oauthAccountRepo,
+    authService,
+  };
+}
+
+describe('OAuth core security & protocol', () => {
+  it('seals/unseals PKCE verifiers with HKDF + AES-256-GCM AAD and fails on wrong key/AAD', () => {
+    const keyA = derivePkceKey(SECRET_A);
+    const keyB = derivePkceKey(SECRET_B);
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const aad = `${sha256Hex('state1')}:google:${sha256Hex('tx1')}`;
+    const sealed = sealCodeVerifier(verifier, keyA, aad);
+
+    expect(sealed).not.toContain(verifier);
+    expect(unsealCodeVerifier(sealed, keyA, aad)).toBe(verifier);
+    expect(() => unsealCodeVerifier(sealed, keyB, aad)).toThrow();
+    expect(() => unsealCodeVerifier(sealed, keyA, `${aad}:tampered`)).toThrow();
+    const parts = sealed.split(':');
+    const tagBytes = Buffer.from(parts[2]!, 'base64url');
+    tagBytes[0] = (tagBytes[0] ?? 0) ^ 0xff;
+    parts[2] = tagBytes.toString('base64url');
+    expect(() => unsealCodeVerifier(parts.join(':'), keyA, aad)).toThrow();
+  });
+
+  it('sanitizes returnTo against open redirects and encoding bypasses', () => {
+    const origin = 'https://app.example.com';
+    expect(sanitizeSafeReturnPath('/dashboard', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/settings/security?tab=oauth', origin)).toBe(
+      '/settings/security?tab=oauth'
+    );
+    expect(sanitizeSafeReturnPath('https://evil.com/phish', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('//evil.com/phish', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/\\evil.com', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/%2f%2fevil.com', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/%252f%252fevil.com', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/%5cevil.com', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/foo\r\nbar', origin)).toBe('/dashboard');
+    expect(sanitizeSafeReturnPath('/@evil.com', origin)).toBe('/dashboard');
+  });
+
+  it('enforces redirect: error and HTTPS outside tests in OAuthHttpClient', async () => {
+    const seenInits: RequestInit[] = [];
+    const client = createFetchOAuthHttpClient(async (_url, init) => {
+      seenInits.push(init ?? {});
+      throw new Error('secret=should-not-leak');
+    });
+
+    await expect(client.request('https://oauth2.googleapis.com/token')).rejects.toThrow(
+      'Unable to reach OAuth provider safely'
+    );
+    expect(seenInits[0]?.redirect).toBe('error');
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(client.request('http://insecure.example.com/token')).rejects.toThrow(/HTTPS/);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('binds tx cookie before consuming state, handles concurrency, and scrubs logs', async () => {
+    const harness = createInMemoryOAuthHarness();
+    const env = createTestEnv();
+    const provider: OAuthProvider = {{#if HAS_GOOGLE_OAUTH}}'google'{{else}}'github'{{/if}};
+
+    const oauth = new OAuthService(
+      env,
+      harness.userRepo,
+      harness.oauthAccountRepo,
+      harness.oauthStateRepo,
+      harness.authService,
+      {
+        adapters: {
+          [provider]: {
+            provider,
+            requiresNonce: {{#if HAS_GOOGLE_OAUTH}}true{{else}}false{{/if}},
+            buildAuthorizationUrl: ({ state }) => `https://example.com/auth?state=${state}`,
+            exchangeAndVerify: async () => ({
+              provider,
+              providerAccountId: 'acct-100',
+              email: 'ada@example.com',
+              name: 'Ada Lovelace',
+            }),
+          },
+        },
+      }
+    );
+
+    const started = await oauth.startLogin({ provider, returnTo: '/dashboard' });
+    const rawState = new URL(started.authorizationUrl).searchParams.get('state')!;
+    const stored = harness.states.get(sha256Hex(rawState))!;
+    // Never persists raw state or tx token
+    expect(JSON.stringify(stored)).not.toContain(rawState);
+    expect(JSON.stringify(stored)).not.toContain(started.txToken);
+
+    // Missing cookie MUST NOT consume valid transaction
+    const missingCookie = await oauth.handleCallback({ provider, code: 'abc', state: rawState });
+    expect(missingCookie.outcome).toBe('error');
+    expect(missingCookie.outcome === 'error' && missingCookie.clearTxCookie).toBe(false);
+    expect(harness.states.has(sha256Hex(rawState))).toBe(true);
+
+    // Wrong cookie MUST NOT consume valid transaction
+    const wrongCookie = await oauth.handleCallback({
+      provider,
+      code: 'abc',
+      state: rawState,
+      txCookie: 'wrong-cookie',
+    });
+    expect(wrongCookie.outcome).toBe('error');
+    expect(harness.states.has(sha256Hex(rawState))).toBe(true);
+
+    // Concurrent valid callbacks: exactly one succeeds
+    const [r1, r2] = await Promise.all([
+      oauth.handleCallback({
+        provider,
+        code: 'abc',
+        state: rawState,
+        txCookie: started.txToken,
+      }),
+      oauth.handleCallback({
+        provider,
+        code: 'abc',
+        state: rawState,
+        txCookie: started.txToken,
+      }),
+    ]);
+    const outcomes = [r1.outcome, r2.outcome].sort((a, b) => a.localeCompare(b));
+    expect(outcomes).toEqual(['authenticated', 'error']);
+
+    // Passwordless user cannot log in with password (generic error)
+    await expect(
+      harness.authService.login({ email: 'ada@example.com', password: 'Password123!' })
+    ).rejects.toThrow('Invalid email or password');
+
+    // Scrub URLs and errors
+    expect(sanitizeUrlForLog('/api/v1/auth/oauth/google/callback?code=c1&state=s1&ok=1')).toBe(
+      '/api/v1/auth/oauth/google/callback?code=[REDACTED]&state=[REDACTED]&ok=1'
+    );
+    const scrubbed = sanitizeErrorForLog(
+      new Error(`code=secret123 ws_oauth_tx=tx999 Bearer tok123 ${SECRET_A}`)
+    );
+    expect(scrubbed.message).not.toContain('secret123');
+    expect(scrubbed.message).not.toContain('tx999');
+    expect(scrubbed.message).not.toContain('tok123');
+    expect(scrubbed.message).not.toContain(SECRET_A);
+  });
+
+  it('enforces !hasPassword && remainingLinkedAccounts === 0 anti-lockout rule', async () => {
+    const harness = createInMemoryOAuthHarness();
+    const env = createTestEnv();
+    const primaryProvider: OAuthProvider = {{#if HAS_GOOGLE_OAUTH}}'google'{{else}}'github'{{/if}};
+
+    const user = await harness.userRepo.create({
+      email: 'oauth-only@example.com',
+      name: 'OAuth Only',
+      passwordHash: null,
+      role: 'USER',
+    });
+    await harness.oauthAccountRepo.createForExistingUser({
+      userId: user.id,
+      provider: primaryProvider,
+      providerAccountId: 'id-1',
+      email: user.email,
+    });
+
+    const oauth = new OAuthService(
+      env,
+      harness.userRepo,
+      harness.oauthAccountRepo,
+      harness.oauthStateRepo,
+      harness.authService
+    );
+
+    await expect(oauth.unlinkProvider(user.id, primaryProvider)).rejects.toThrow(
+      /only sign-in method/
+    );{{#if HAS_GOOGLE_OAUTH}}{{#if HAS_GITHUB_OAUTH}}
+
+    // Linking a second provider lets passwordless user unlink the first, then blocks the last
+    await harness.oauthAccountRepo.createForExistingUser({
+      userId: user.id,
+      provider: 'github',
+      providerAccountId: 'gh-2',
+      email: user.email,
+    });
+    await expect(oauth.unlinkProvider(user.id, 'google')).resolves.toBeUndefined();
+    await expect(oauth.unlinkProvider(user.id, 'github')).rejects.toThrow(/only sign-in method/);{{/if}}{{/if}}
+  });{{#if HAS_GOOGLE_OAUTH}}
+
+  it('verifies Google OIDC RS256 JWKS, aud/GOOGLE_ALLOWED_AUDIENCES, azp, nonce, and sub identity', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const jwk = await exportJWK(publicKey);
+    jwk.kid = 'test-key-1';
+    jwk.alg = 'RS256';
+    jwk.use = 'sig';
+
+    const makeIdToken = async (claims: Record<string, unknown>) =>
+      new SignJWT(claims)
+        .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1' })
+        .setIssuedAt()
+        .setExpirationTime('10m')
+        .setIssuer('https://accounts.google.com')
+        .sign(privateKey);
+
+    const makeAdapter = (idToken: string, allowedAudiences?: string[]) => {
+      const httpClient: OAuthHttpClient = {
+        async request(url) {
+          if (url.includes('certs')) {
+            return {
+              status: 200,
+              ok: true,
+              headers: new Headers({ 'content-type': 'application/json' }),
+              text: async () => JSON.stringify({ keys: [jwk] }),
+              json: async () => ({ keys: [jwk] }),
+            };
+          }
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            text: async () => JSON.stringify({ id_token: idToken }),
+            json: async () => ({ id_token: idToken }),
+          };
+        },
+      };
+      return new GoogleOAuthAdapter(
+        {
+          clientId: 'google-client-id',
+          clientSecret: 'google-client-secret',
+          allowedAudiences,
+        },
+        httpClient
+      );
+    };
+
+    const rawNonce = 'nonce-xyz-123';
+    const expectedNonceHash = sha256Hex(rawNonce);
+
+    // Valid multi-aud with trusted allowedAudiences and matching azp
+    const validMulti = await makeIdToken({
+      aud: ['google-client-id', 'mobile-client-id'],
+      azp: 'google-client-id',
+      sub: 'google-sub-42',
+      email: 'grace@example.com',
+      email_verified: true,
+      nonce: rawNonce,
+      name: 'Grace Hopper',
+    });
+    const profile = await makeAdapter(validMulti, ['mobile-client-id']).exchangeAndVerify({
+      code: 'c',
+      codeVerifier: 'v',
+      redirectUri: 'http://localhost:3000/api/v1/auth/oauth/google/callback',
+      expectedNonceHash,
+    });
+    expect(profile.providerAccountId).toBe('google-sub-42');
+
+    // Untrusted extra audience rejected
+    await expect(
+      makeAdapter(validMulti, []).exchangeAndVerify({
+        code: 'c',
+        codeVerifier: 'v',
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/google/callback',
+        expectedNonceHash,
+      })
+    ).rejects.toThrow(/untrusted audience/);
+
+    // Wrong azp rejected
+    const badAzp = await makeIdToken({
+      aud: ['google-client-id', 'mobile-client-id'],
+      azp: 'other-client',
+      sub: 'google-sub-42',
+      email: 'grace@example.com',
+      email_verified: true,
+      nonce: rawNonce,
+    });
+    await expect(
+      makeAdapter(badAzp, ['mobile-client-id']).exchangeAndVerify({
+        code: 'c',
+        codeVerifier: 'v',
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/google/callback',
+        expectedNonceHash,
+      })
+    ).rejects.toThrow(/authorized party/);
+
+    // Unverified email rejected
+    const unverified = await makeIdToken({
+      aud: 'google-client-id',
+      sub: 'google-sub-42',
+      email: 'grace@example.com',
+      email_verified: false,
+      nonce: rawNonce,
+    });
+    await expect(
+      makeAdapter(unverified).exchangeAndVerify({
+        code: 'c',
+        codeVerifier: 'v',
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/google/callback',
+        expectedNonceHash,
+      })
+    ).rejects.toThrow(/not verified/);
+
+    // Wrong nonce rejected
+    await expect(
+      makeAdapter(validMulti, ['mobile-client-id']).exchangeAndVerify({
+        code: 'c',
+        codeVerifier: 'v',
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/google/callback',
+        expectedNonceHash: sha256Hex('different-nonce'),
+      })
+    ).rejects.toThrow(/nonce mismatch/);
+  });{{/if}}{{#if HAS_GITHUB_OAUTH}}
+
+  it('requires GitHub primary verified email and uses immutable numeric user.id', async () => {
+    const makeClient = (emails: Array<{ email: string; primary: boolean; verified: boolean }>) => ({
+      async request(url: string) {
+        if (url.includes('access_token')) {
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers(),
+            text: async () => '',
+            json: async () => ({ access_token: 'gho_test' }),
+          };
+        }
+        if (url.endsWith('/user/emails')) {
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers(),
+            text: async () => '',
+            json: async () => emails,
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          text: async () => '',
+          json: async () => ({ id: 987654, login: 'octocat', name: 'Octo Cat' }),
+        };
+      },
+    });
+
+    const adapter = new GitHubOAuthAdapter(
+      { clientId: 'gh-id', clientSecret: 'gh-secret' },
+      makeClient([
+        { email: 'secondary@example.com', primary: false, verified: true },
+        { email: 'primary@example.com', primary: true, verified: true },
+      ])
+    );
+    const authUrl = new URL(
+      adapter.buildAuthorizationUrl({
+        state: 's1',
+        codeChallenge: 'cc1',
+        nonce: null,
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/github/callback',
+      })
+    );
+    expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    const profile = await adapter.exchangeAndVerify({
+      code: 'c',
+      codeVerifier: 'v',
+      redirectUri: 'http://localhost:3000/api/v1/auth/oauth/github/callback',
+      expectedNonceHash: null,
+    });
+    expect(profile.providerAccountId).toBe('987654');
+    expect(profile.email).toBe('primary@example.com');
+
+    const unverifiedAdapter = new GitHubOAuthAdapter(
+      { clientId: 'gh-id', clientSecret: 'gh-secret' },
+      makeClient([{ email: 'primary@example.com', primary: true, verified: false }])
+    );
+    await expect(
+      unverifiedAdapter.exchangeAndVerify({
+        code: 'c',
+        codeVerifier: 'v',
+        redirectUri: 'http://localhost:3000/api/v1/auth/oauth/github/callback',
+        expectedNonceHash: null,
+      })
+    ).rejects.toThrow(/primary verified email/);
+  });{{/if}}
+});

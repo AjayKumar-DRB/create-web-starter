@@ -27,6 +27,10 @@ export function resolveLayerIds(config: GeneratorConfig): string[] {
   layers.push('features/auth');
   layers.push('features/theme-editor');
 
+  if (config.hasOAuth) {
+    layers.push('integrations/oauth');
+  }
+
   return layers;
 }
 

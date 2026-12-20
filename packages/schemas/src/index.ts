@@ -15,6 +15,56 @@ export type DatabaseOption = z.infer<typeof DatabaseOptionSchema>;
 export const PrimaryDatabaseSchema = z.enum(['postgres', 'mongodb']);
 export type PrimaryDatabase = z.infer<typeof PrimaryDatabaseSchema>;
 
+export const OAuthProviderSchema = z.enum(['google', 'github']);
+export type OAuthProvider = z.infer<typeof OAuthProviderSchema>;
+
+const CANONICAL_OAUTH_ORDER: readonly OAuthProvider[] = ['google', 'github'];
+
+export function normalizeOAuthProviders(providers: readonly OAuthProvider[]): OAuthProvider[] {
+  const unique = new Set(providers);
+  return CANONICAL_OAUTH_ORDER.filter((provider) => unique.has(provider));
+}
+
+/**
+ * Parses `--oauth` values: none | google | github | both | comma-separated (e.g. google,github).
+ */
+export function parseOAuthSelection(raw: string): OAuthProvider[] {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    throw new Error(
+      'OAuth option cannot be empty. Use none, google, github, both, or google,github.'
+    );
+  }
+  if (normalized === 'none') {
+    return [];
+  }
+  if (normalized === 'both') {
+    return ['google', 'github'];
+  }
+  const tokens = normalized.split(',').map((token) => token.trim());
+  const selected: OAuthProvider[] = [];
+  for (const token of tokens) {
+    if (!token) {
+      throw new Error(
+        `Invalid --oauth value "${raw}". Use none, google, github, both, or google,github.`
+      );
+    }
+    if (token === 'none' || token === 'both') {
+      throw new Error(
+        `Cannot combine "${token}" with other providers in --oauth "${raw}". Use none, google, github, both, or google,github.`
+      );
+    }
+    const parsed = OAuthProviderSchema.safeParse(token);
+    if (!parsed.success) {
+      throw new Error(
+        `Invalid OAuth provider "${token}". Allowed values: none, google, github, both, google,github.`
+      );
+    }
+    selected.push(parsed.data);
+  }
+  return normalizeOAuthProviders(selected);
+}
+
 export const PortSchema = z
   .union([
     z.number(),
@@ -55,6 +105,7 @@ export const RawGeneratorInputSchema = z.object({
   mongodbPort: PortSchema.default(27017),
   redis: z.boolean().default(false),
   redisPort: PortSchema.default(6379),
+  oauth: z.array(OAuthProviderSchema).default([]),
   install: z.boolean().default(false),
   overwrite: z.boolean().default(false),
   dryRun: z.boolean().default(false),
@@ -77,6 +128,10 @@ export interface GeneratorConfig {
   mongodbPort: number;
   redis: boolean;
   redisPort: number;
+  oauthProviders: OAuthProvider[];
+  hasOAuth: boolean;
+  hasGoogleOAuth: boolean;
+  hasGithubOAuth: boolean;
   install: boolean;
   overwrite: boolean;
   dryRun: boolean;
@@ -127,6 +182,11 @@ export function resolveGeneratorConfig(raw: RawGeneratorInput): GeneratorConfig 
 
   const scopeSlug = parsed.projectName.replace(/[^a-z0-9-]/g, '-');
 
+  const oauthProviders = normalizeOAuthProviders(parsed.oauth);
+  const hasGoogleOAuth = oauthProviders.includes('google');
+  const hasGithubOAuth = oauthProviders.includes('github');
+  const hasOAuth = oauthProviders.length > 0;
+
   return {
     projectName: parsed.projectName,
     projectScope: `@${scopeSlug}`,
@@ -142,6 +202,10 @@ export function resolveGeneratorConfig(raw: RawGeneratorInput): GeneratorConfig 
     mongodbPort: parsed.mongodbPort,
     redis: parsed.redis,
     redisPort: parsed.redisPort,
+    oauthProviders,
+    hasOAuth,
+    hasGoogleOAuth,
+    hasGithubOAuth,
     install: parsed.install,
     overwrite: parsed.overwrite,
     dryRun: parsed.dryRun,
