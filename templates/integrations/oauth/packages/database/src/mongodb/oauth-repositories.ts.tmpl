@@ -1,0 +1,502 @@
+import crypto from 'node:crypto';
+import type { OAuthAccountDto, OAuthProvider, UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';
+import { ensureMongoConnected } from './client.js';
+import { OAuthAccountModel, OAuthStateModel, UserModel } from './models.js';
+
+const OAUTH_LEASE_TTL_MS = 30_000;
+
+function isDuplicateKeyError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 11000;
+}
+
+function mapUserDto(user: {
+  _id: unknown;
+  email: string;
+  name: string;
+  passwordHash?: string | null;
+  role: string;
+  createdAt: Date;
+}): UserDto {
+  return {
+    id: String(user._id),
+    email: user.email,
+    name: user.name,
+    role: user.role as UserRole,
+    createdAt: user.createdAt.toISOString(),
+    hasPassword: user.passwordHash !== null && user.passwordHash !== undefined,
+  };
+}
+
+function mapAccountDto(account: {
+  _id: unknown;
+  userId: unknown;
+  provider: string;
+  providerAccountId: string;
+  email: string;
+  createdAt: Date;
+}) {
+  return {
+    id: String(account._id),
+    userId: String(account.userId),
+    provider: account.provider as OAuthProvider,
+    providerAccountId: account.providerAccountId,
+    email: account.email,
+    createdAt: account.createdAt.toISOString(),
+  };
+}
+
+export function createMongoOAuthRepositories() {
+  const oauthStateRepo = {
+    async create(input: {
+      stateHash: string;
+      txTokenHash: string;
+      provider: OAuthProvider;
+      sealedCodeVerifier: string;
+      nonceHash: string | null;
+      mode: 'login' | 'link';
+      linkingUserId: string | null;
+      returnTo: string;
+      expiresAt: Date;
+    }) {
+      await ensureMongoConnected();
+      const created = await OAuthStateModel.create({
+        stateHash: input.stateHash,
+        txTokenHash: input.txTokenHash,
+        provider: input.provider,
+        sealedCodeVerifier: input.sealedCodeVerifier,
+        nonceHash: input.nonceHash,
+        mode: input.mode,
+        linkingUserId: input.linkingUserId,
+        returnTo: input.returnTo,
+        expiresAt: input.expiresAt,
+      });
+      return {
+        id: String(created._id),
+        stateHash: created.stateHash,
+        txTokenHash: created.txTokenHash,
+        provider: created.provider as OAuthProvider,
+        sealedCodeVerifier: created.sealedCodeVerifier,
+        nonceHash: created.nonceHash ?? null,
+        mode: created.mode as 'login' | 'link',
+        linkingUserId: created.linkingUserId ?? null,
+        returnTo: created.returnTo,
+        expiresAt: created.expiresAt,
+      };
+    },
+
+    async findPendingByStateHash(input: { stateHash: string; provider: OAuthProvider }) {
+      await ensureMongoConnected();
+      const doc = await OAuthStateModel.findOne(
+        { stateHash: input.stateHash, provider: input.provider },
+        { txTokenHash: 1, expiresAt: 1 }
+      ).exec();
+      if (!doc) return null;
+      return { txTokenHash: doc.txTokenHash, expiresAt: doc.expiresAt };
+    },
+
+    async consumeValid(input: {
+      stateHash: string;
+      provider: OAuthProvider;
+      txTokenHash: string;
+      now: Date;
+    }) {
+      await ensureMongoConnected();
+      // Atomic single-use consumption; TTL index is background cleanup only.
+      const consumed = await OAuthStateModel.findOneAndDelete({
+        stateHash: input.stateHash,
+        provider: input.provider,
+        txTokenHash: input.txTokenHash,
+        expiresAt: { $gt: input.now },
+      }).exec();
+      if (!consumed) return null;
+      return {
+        id: String(consumed._id),
+        stateHash: consumed.stateHash,
+        txTokenHash: consumed.txTokenHash,
+        provider: consumed.provider as OAuthProvider,
+        sealedCodeVerifier: consumed.sealedCodeVerifier,
+        nonceHash: consumed.nonceHash ?? null,
+        mode: consumed.mode as 'login' | 'link',
+        linkingUserId: consumed.linkingUserId ?? null,
+        returnTo: consumed.returnTo,
+        expiresAt: consumed.expiresAt,
+      };
+    },
+
+    async deleteExpired(): Promise<number> {
+      // MongoDB uses an asynchronous TTL index on `expiresAt` for background cleanup.
+      return 0;
+    },
+  };
+
+  async function clearPendingOAuthIfOwner(
+    userId: unknown,
+    provider: OAuthProvider,
+    providerAccountId: string,
+    claimToken: string
+  ): Promise<void> {
+    // Owner-safe cleanup: never clear another worker's replacement lease.
+    await UserModel.updateOne(
+      {
+        _id: userId,
+        'pendingOAuth.provider': provider,
+        'pendingOAuth.providerAccountId': providerAccountId,
+        'pendingOAuth.claimToken': claimToken,
+      },
+      { $unset: { pendingOAuth: '' } }
+    ).exec();
+  }
+
+  const oauthAccountRepo = {
+    async findByProviderAccount(provider: OAuthProvider, providerAccountId: string) {
+      await ensureMongoConnected();
+      const account = await OAuthAccountModel.findOne({ provider, providerAccountId }).exec();
+      if (!account) return null;
+      const user = await UserModel.findById(account.userId).exec();
+      if (!user) return null;
+      return {
+        account: mapAccountDto(account),
+        user: mapUserDto(user),
+      };
+    },
+
+    async listByUserId(userId: string): Promise<OAuthAccountDto[]> {
+      await ensureMongoConnected();
+      const rows = await OAuthAccountModel.find({ userId }).sort({ createdAt: 1 }).exec();
+      return rows.map((row) => ({
+        provider: row.provider as OAuthProvider,
+        email: row.email,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    },
+
+    async countByUserId(userId: string): Promise<number> {
+      await ensureMongoConnected();
+      return OAuthAccountModel.countDocuments({ userId }).exec();
+    },
+
+    async clearStalePendingOAuth(input: {
+      userId: string;
+      provider: OAuthProvider;
+      providerAccountId: string;
+      now: Date;
+    }): Promise<void> {
+      await ensureMongoConnected();
+      // Pre-lease recovery path: clear ONLY when no active lease is held.
+      await UserModel.updateOne(
+        {
+          _id: input.userId,
+          'pendingOAuth.provider': input.provider,
+          'pendingOAuth.providerAccountId': input.providerAccountId,
+          $or: [
+            { 'pendingOAuth.claimExpiresAt': null },
+            { 'pendingOAuth.claimExpiresAt': { $lte: input.now } },
+          ],
+        },
+        { $unset: { pendingOAuth: '' } }
+      ).exec();
+    },
+
+    async createForExistingUser(input: {
+      userId: string;
+      provider: OAuthProvider;
+      providerAccountId: string;
+      email: string;
+    }) {
+      await ensureMongoConnected();
+      const existingByProvider = await OAuthAccountModel.findOne({
+        provider: input.provider,
+        providerAccountId: input.providerAccountId,
+      }).exec();
+      if (existingByProvider) {
+        return String(existingByProvider.userId) === input.userId
+          ? { status: 'conflict_already_linked_same_provider' as const }
+          : { status: 'conflict_provider_linked' as const };
+      }
+
+      const existingForUser = await OAuthAccountModel.findOne({
+        userId: input.userId,
+        provider: input.provider,
+      }).exec();
+      if (existingForUser) {
+        return { status: 'conflict_already_linked_same_provider' as const };
+      }
+
+      try {
+        const created = await OAuthAccountModel.create({
+          userId: input.userId,
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+          email: input.email.toLowerCase(),
+        });
+        return {
+          status: 'linked' as const,
+          account: mapAccountDto(created),
+        };
+      } catch (err) {
+        if (isDuplicateKeyError(err)) {
+          const winner = await OAuthAccountModel.findOne({
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+          }).exec();
+          if (winner && String(winner.userId) !== input.userId) {
+            return { status: 'conflict_provider_linked' as const };
+          }
+          return { status: 'conflict_already_linked_same_provider' as const };
+        }
+        throw err;
+      }
+    },
+
+    async deleteByUserAndProvider(userId: string, provider: OAuthProvider): Promise<boolean> {
+      await ensureMongoConnected();
+      const res = await OAuthAccountModel.deleteOne({ userId, provider }).exec();
+      return (res.deletedCount ?? 0) > 0;
+    },
+
+    async createOrReconcileOAuthUser(input: {
+      provider: OAuthProvider;
+      providerAccountId: string;
+      email: string;
+      name: string;
+      now: Date;
+    }) {
+      await ensureMongoConnected();
+      const normalizedEmail = input.email.toLowerCase();
+      const claimToken = crypto.randomBytes(16).toString('hex');
+      const leaseExpiresAt = new Date(input.now.getTime() + OAUTH_LEASE_TTL_MS);
+
+      const preExistingAccount = await OAuthAccountModel.findOne({
+        provider: input.provider,
+        providerAccountId: input.providerAccountId,
+      }).exec();
+      if (preExistingAccount) {
+        const linkedUser = await UserModel.findById(preExistingAccount.userId).exec();
+        if (linkedUser) {
+          await oauthAccountRepo
+            .clearStalePendingOAuth({
+              userId: String(linkedUser._id),
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+              now: input.now,
+            })
+            .catch(() => undefined);
+          return {
+            status: 'authenticated' as const,
+            user: mapUserDto(linkedUser),
+            account: mapAccountDto(preExistingAccount),
+            created: false,
+          };
+        }
+      }
+
+      let targetUser = await UserModel.findOne({ email: normalizedEmail }).exec();
+      let createdUserInAttempt = false;
+
+      if (!targetUser) {
+        try {
+          targetUser = await UserModel.create({
+            email: normalizedEmail,
+            name: input.name,
+            passwordHash: null,
+            role: 'USER',
+            pendingOAuth: {
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+              email: normalizedEmail,
+              claimToken,
+              claimExpiresAt: leaseExpiresAt,
+            },
+          });
+          createdUserInAttempt = true;
+        } catch (err) {
+          if (isDuplicateKeyError(err)) {
+            const winnerAccount = await OAuthAccountModel.findOne({
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+            }).exec();
+            if (winnerAccount) {
+              const winnerUser = await UserModel.findById(winnerAccount.userId).exec();
+              if (winnerUser) {
+                return {
+                  status: 'authenticated' as const,
+                  user: mapUserDto(winnerUser),
+                  account: mapAccountDto(winnerAccount),
+                  created: false,
+                };
+              }
+            }
+            targetUser = await UserModel.findOne({ email: normalizedEmail }).exec();
+            if (!targetUser) {
+              throw err;
+            }
+          } else {
+            // Uncertain/network error: fail closed without deleting any record.
+            throw err;
+          }
+        }
+      }
+
+      if (!createdUserInAttempt) {
+        const hasPassword =
+          targetUser.passwordHash !== null && targetUser.passwordHash !== undefined;
+        const pending = targetUser.pendingOAuth as
+          | {
+              provider?: string;
+              providerAccountId?: string;
+              email?: string;
+              claimExpiresAt?: Date | null;
+            }
+          | undefined;
+
+        if (
+          hasPassword ||
+          !pending ||
+          pending.provider !== input.provider ||
+          pending.providerAccountId !== input.providerAccountId ||
+          pending.email !== normalizedEmail
+        ) {
+          return { status: 'conflict_existing_account' as const };
+        }
+
+        const alreadyCommitted = await OAuthAccountModel.findOne({
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+        }).exec();
+        if (alreadyCommitted) {
+          if (String(alreadyCommitted.userId) === String(targetUser._id)) {
+            await oauthAccountRepo
+              .clearStalePendingOAuth({
+                userId: String(targetUser._id),
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+                now: input.now,
+              })
+              .catch(() => undefined);
+            return {
+              status: 'authenticated' as const,
+              user: mapUserDto(targetUser),
+              account: mapAccountDto(alreadyCommitted),
+              created: false,
+            };
+          }
+          return { status: 'conflict_provider_linked' as const };
+        }
+
+        const claimed = await UserModel.findOneAndUpdate(
+          {
+            _id: targetUser._id,
+            passwordHash: null,
+            'pendingOAuth.provider': input.provider,
+            'pendingOAuth.providerAccountId': input.providerAccountId,
+            'pendingOAuth.email': normalizedEmail,
+            $or: [
+              { 'pendingOAuth.claimExpiresAt': null },
+              { 'pendingOAuth.claimExpiresAt': { $lte: input.now } },
+            ],
+          },
+          {
+            $set: {
+              'pendingOAuth.claimToken': claimToken,
+              'pendingOAuth.claimExpiresAt': leaseExpiresAt,
+            },
+          },
+          { new: true }
+        ).exec();
+
+        if (!claimed) {
+          const raceCommitted = await OAuthAccountModel.findOne({
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+          }).exec();
+          if (raceCommitted && String(raceCommitted.userId) === String(targetUser._id)) {
+            return {
+              status: 'authenticated' as const,
+              user: mapUserDto(targetUser),
+              account: mapAccountDto(raceCommitted),
+              created: false,
+            };
+          }
+          throw new Error('OAuth account reconciliation is currently locked by another request');
+        }
+        targetUser = claimed;
+      }
+
+      try {
+        const createdAccount = await OAuthAccountModel.create({
+          userId: targetUser._id,
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+          email: normalizedEmail,
+        });
+
+        await clearPendingOAuthIfOwner(
+          targetUser._id,
+          input.provider,
+          input.providerAccountId,
+          claimToken
+        ).catch(() => undefined);
+
+        return {
+          status: 'authenticated' as const,
+          user: mapUserDto(targetUser),
+          account: mapAccountDto(createdAccount),
+          created: createdUserInAttempt,
+        };
+      } catch (err) {
+        if (isDuplicateKeyError(err)) {
+          // Definitive duplicate key error (not a timeout/ambiguous network failure).
+          const winner = await OAuthAccountModel.findOne({
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+          }).exec();
+
+          if (winner && String(winner.userId) === String(targetUser._id)) {
+            await clearPendingOAuthIfOwner(
+              targetUser._id,
+              input.provider,
+              input.providerAccountId,
+              claimToken
+            ).catch(() => undefined);
+            return {
+              status: 'authenticated' as const,
+              user: mapUserDto(targetUser),
+              account: mapAccountDto(winner),
+              created: false,
+            };
+          }
+
+          if (winner && String(winner.userId) !== String(targetUser._id)) {
+            if (createdUserInAttempt) {
+              // Only clean up when we definitively know this worker created the user and
+              // no OAuthAccount references it; if verification throws, fail closed.
+              try {
+                const count = await OAuthAccountModel.countDocuments({
+                  userId: targetUser._id,
+                }).exec();
+                if (count === 0) {
+                  await UserModel.deleteOne({
+                    _id: targetUser._id,
+                    passwordHash: null,
+                    'pendingOAuth.provider': input.provider,
+                    'pendingOAuth.providerAccountId': input.providerAccountId,
+                    'pendingOAuth.claimToken': claimToken,
+                  }).exec();
+                }
+              } catch {
+                // Fail closed: preserve the user record on uncertain verification.
+              }
+            }
+            return { status: 'conflict_provider_linked' as const };
+          }
+        }
+        // Ambiguous / timeout / network failure: NEVER delete the user or clear pendingOAuth.
+        throw err;
+      }
+    },
+  };
+
+  return { oauthStateRepo, oauthAccountRepo };
+}

@@ -9,28 +9,35 @@ import {
 } from '{{PROJECT_SCOPE}}/config';
 import {
   AuthService,
-  NotesService,
+  NotesService,{{#if HAS_OAUTH}}
+  OAuthService,
+  type OAuthServiceOptions,{{/if}}
   type RuntimeContainer,
   TRUSTED_PROXY_SECRET_HEADER,
   ThemeService,
   createRuntimeContainer,
-  getBackendHelmetOptions,
+  getBackendHelmetOptions,{{#if HAS_OAUTH}}
+  sanitizeErrorForLog,
+  sanitizeUrlForLog,{{/if}}
   toAppError,
 } from '{{PROJECT_SCOPE}}/core';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
-import { createNotesRouter } from './routes/notes.routes.js';
+import { createNotesRouter } from './routes/notes.routes.js';{{#if HAS_OAUTH}}
+import { createOAuthRouter } from './routes/oauth.routes.js';{{/if}}
 import { createThemeRouter } from './routes/theme.routes.js';
 import { createOriginAndCsrfMiddleware } from './security/middleware.js';
 
 export function createApp(
   customContainer?: RuntimeContainer,
-  customEnv?: AppEnv
+  customEnv?: AppEnv{{#if HAS_OAUTH}},
+  oauthOptions?: OAuthServiceOptions{{/if}}
 ): {
   app: express.Express;
   container: RuntimeContainer;
   authService: AuthService;
-  themeService: ThemeService;
+  themeService: ThemeService;{{#if HAS_OAUTH}}
+  oauthService: OAuthService;{{/if}}
 } {
   const env = customEnv ?? loadEnv();
   const app = express();
@@ -45,7 +52,15 @@ export function createApp(
     }
   );
   const themeService = new ThemeService(container.themeRepo, container.cache);
-  const notesService = new NotesService(container.noteRepo);
+  const notesService = new NotesService(container.noteRepo);{{#if HAS_OAUTH}}
+  const oauthService = new OAuthService(
+    env,
+    container.userRepo,
+    container.oauthAccountRepo,
+    container.oauthStateRepo,
+    authService,
+    oauthOptions
+  );{{/if}}
 
   app.disable('x-powered-by');
   app.set('trust proxy', env.TRUST_PROXY);
@@ -98,7 +113,8 @@ export function createApp(
   app.use(cookieParser());
   app.use(createOriginAndCsrfMiddleware(env));
 
-  app.use('/api/v1/health', createHealthRouter(authService, env));
+  app.use('/api/v1/health', createHealthRouter(authService, env));{{#if HAS_OAUTH}}
+  app.use('/api/v1/auth/oauth', createOAuthRouter(oauthService, authService, env));{{/if}}
   app.use('/api/v1/auth', createAuthRouter(authService, env));
   app.use('/api/v1/theme', createThemeRouter(themeService, authService, env));
   app.use('/api/v1/notes', createNotesRouter(notesService, authService, env));
@@ -111,7 +127,7 @@ export function createApp(
     });
   });
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, {{#if HAS_OAUTH}}req{{else}}_req{{/if}}: Request, res: Response, _next: NextFunction) => {
     const appErr = toAppError(err);
     if (appErr) {
       res.status(appErr.statusCode).json({
@@ -125,7 +141,10 @@ export function createApp(
       return;
     }
 
-    console.error('[API Error]', err);
+    {{#if HAS_OAUTH}}console.error('[API Error]', {
+      path: sanitizeUrlForLog(req.originalUrl ?? req.url),
+      error: sanitizeErrorForLog(err),
+    });{{else}}console.error('[API Error]', err);{{/if}}
     res.status(500).json({
       success: false,
       message: 'Internal server error',
@@ -133,5 +152,5 @@ export function createApp(
     });
   });
 
-  return { app, container, authService, themeService };
+  return { app, container, authService, themeService{{#if HAS_OAUTH}}, oauthService{{/if}} };
 }

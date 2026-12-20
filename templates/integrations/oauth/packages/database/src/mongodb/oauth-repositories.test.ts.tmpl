@@ -1,0 +1,246 @@
+import mongoose from 'mongoose';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as clientMod from './client.js';
+import { OAuthAccountModel, UserModel } from './models.js';
+import { createMongoOAuthRepositories } from './oauth-repositories.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function mockQuery<T>(value: T) {
+  return { exec: vi.fn().mockResolvedValue(value) } as never;
+}
+
+describe('MongoDB standalone OAuth reconciliation safety', () => {
+  it('uses owner-safe claimToken cleanup so delayed Worker A cannot clear Worker B lease', async () => {
+    vi.spyOn(clientMod, 'ensureMongoConnected').mockResolvedValue({} as never);
+    const userId = new mongoose.Types.ObjectId();
+    const accountId = new mongoose.Types.ObjectId();
+    const now = new Date('2026-01-01T00:00:00.000Z');
+
+    vi.spyOn(OAuthAccountModel, 'findOne').mockReturnValue(mockQuery(null));
+    vi.spyOn(UserModel, 'findOne').mockReturnValue(mockQuery(null));
+
+    const capturedClaimTokens: string[] = [];
+    vi.spyOn(UserModel, 'create').mockImplementation(async (doc: Record<string, unknown>) => {
+      const pending = doc.pendingOAuth as { claimToken: string };
+      capturedClaimTokens.push(pending.claimToken);
+      return {
+        _id: userId,
+        email: doc.email,
+        name: doc.name,
+        passwordHash: null,
+        role: 'USER',
+        createdAt: now,
+        pendingOAuth: pending,
+      } as never;
+    });
+
+    vi.spyOn(OAuthAccountModel, 'create').mockResolvedValue({
+      _id: accountId,
+      userId,
+      provider: 'google',
+      providerAccountId: 'sub-1',
+      email: 'ada@example.com',
+      createdAt: now,
+    } as never);
+
+    const updateOneSpy = vi
+      .spyOn(UserModel, 'updateOne')
+      .mockReturnValue(mockQuery({ modifiedCount: 0 }));
+
+    const { oauthAccountRepo } = createMongoOAuthRepositories();
+    const result = await oauthAccountRepo.createOrReconcileOAuthUser({
+      provider: 'google',
+      providerAccountId: 'sub-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      now,
+    });
+
+    expect(result.status).toBe('authenticated');
+    expect(updateOneSpy).toHaveBeenCalledTimes(1);
+    expect(updateOneSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        _id: userId,
+        'pendingOAuth.provider': 'google',
+        'pendingOAuth.providerAccountId': 'sub-1',
+        'pendingOAuth.claimToken': capturedClaimTokens[0],
+      }),
+      { $unset: { pendingOAuth: '' } }
+    );
+  });
+
+  it('never deletes user or clears pendingOAuth on ambiguous/timeout write errors', async () => {
+    vi.spyOn(clientMod, 'ensureMongoConnected').mockResolvedValue({} as never);
+    const userId = new mongoose.Types.ObjectId();
+    const now = new Date('2026-01-01T00:00:00.000Z');
+
+    vi.spyOn(OAuthAccountModel, 'findOne').mockReturnValue(mockQuery(null));
+    vi.spyOn(UserModel, 'findOne').mockReturnValue(mockQuery(null));
+    vi.spyOn(UserModel, 'create').mockResolvedValue({
+      _id: userId,
+      email: 'ada@example.com',
+      name: 'Ada',
+      passwordHash: null,
+      role: 'USER',
+      createdAt: now,
+    } as never);
+    vi.spyOn(OAuthAccountModel, 'create').mockRejectedValue(new Error('MongoNetworkTimeoutError'));
+
+    const deleteSpy = vi.spyOn(UserModel, 'deleteOne');
+    const updateSpy = vi.spyOn(UserModel, 'updateOne');
+
+    const { oauthAccountRepo } = createMongoOAuthRepositories();
+    await expect(
+      oauthAccountRepo.createOrReconcileOAuthUser({
+        provider: 'google',
+        providerAccountId: 'sub-1',
+        email: 'ada@example.com',
+        name: 'Ada',
+        now,
+      })
+    ).rejects.toThrow('MongoNetworkTimeoutError');
+
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed if E11000 verification query fails, and deletes only with owner claimToken when confirmed empty', async () => {
+    vi.spyOn(clientMod, 'ensureMongoConnected').mockResolvedValue({} as never);
+    const userId = new mongoose.Types.ObjectId();
+    const otherUserId = new mongoose.Types.ObjectId();
+    const now = new Date('2026-01-01T00:00:00.000Z');
+
+    const dupErr = Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+    let capturedToken = '';
+
+    vi.spyOn(UserModel, 'findOne').mockReturnValue(mockQuery(null));
+    vi.spyOn(UserModel, 'create').mockImplementation(async (doc: Record<string, unknown>) => {
+      capturedToken = (doc.pendingOAuth as { claimToken: string }).claimToken;
+      return {
+        _id: userId,
+        email: 'ada@example.com',
+        name: 'Ada',
+        passwordHash: null,
+        role: 'USER',
+        createdAt: now,
+      } as never;
+    });
+    vi.spyOn(OAuthAccountModel, 'create').mockRejectedValue(dupErr);
+    vi.spyOn(OAuthAccountModel, 'findOne')
+      .mockReturnValueOnce(mockQuery(null))
+      .mockReturnValueOnce(
+        mockQuery({
+          _id: new mongoose.Types.ObjectId(),
+          userId: otherUserId,
+          provider: 'google',
+          providerAccountId: 'sub-1',
+          email: 'other@example.com',
+          createdAt: now,
+        })
+      );
+    vi.spyOn(OAuthAccountModel, 'countDocuments').mockReturnValue({
+      exec: vi.fn().mockRejectedValue(new Error('verification timeout')),
+    } as never);
+    const deleteSpy = vi
+      .spyOn(UserModel, 'deleteOne')
+      .mockReturnValue(mockQuery({ deletedCount: 1 }));
+
+    const { oauthAccountRepo } = createMongoOAuthRepositories();
+    const failClosedResult = await oauthAccountRepo.createOrReconcileOAuthUser({
+      provider: 'google',
+      providerAccountId: 'sub-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      now,
+    });
+    expect(failClosedResult.status).toBe('conflict_provider_linked');
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Now confirm countDocuments === 0 -> owner-safe conditional deleteOne executes
+    vi.spyOn(OAuthAccountModel, 'findOne')
+      .mockReturnValueOnce(mockQuery(null))
+      .mockReturnValueOnce(
+        mockQuery({
+          _id: new mongoose.Types.ObjectId(),
+          userId: otherUserId,
+          provider: 'google',
+          providerAccountId: 'sub-1',
+          email: 'other@example.com',
+          createdAt: now,
+        })
+      );
+    vi.spyOn(OAuthAccountModel, 'countDocuments').mockReturnValue(mockQuery(0));
+
+    const confirmedResult = await oauthAccountRepo.createOrReconcileOAuthUser({
+      provider: 'google',
+      providerAccountId: 'sub-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      now,
+    });
+    expect(confirmedResult.status).toBe('conflict_provider_linked');
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'pendingOAuth.claimToken': capturedToken,
+      })
+    );
+  });
+
+  it('uses owner-safe claimToken cleanup on duplicate-key success for the same user', async () => {
+    vi.spyOn(clientMod, 'ensureMongoConnected').mockResolvedValue({} as never);
+    const userId = new mongoose.Types.ObjectId();
+    const now = new Date('2026-01-01T00:00:00.000Z');
+    const dupErr = Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+    let capturedToken = '';
+
+    vi.spyOn(UserModel, 'findOne').mockReturnValue(mockQuery(null));
+    vi.spyOn(UserModel, 'create').mockImplementation(async (doc: Record<string, unknown>) => {
+      capturedToken = (doc.pendingOAuth as { claimToken: string }).claimToken;
+      return {
+        _id: userId,
+        email: 'ada@example.com',
+        name: 'Ada',
+        passwordHash: null,
+        role: 'USER',
+        createdAt: now,
+      } as never;
+    });
+    vi.spyOn(OAuthAccountModel, 'create').mockRejectedValue(dupErr);
+    vi.spyOn(OAuthAccountModel, 'findOne')
+      .mockReturnValueOnce(mockQuery(null))
+      .mockReturnValueOnce(
+        mockQuery({
+          _id: new mongoose.Types.ObjectId(),
+          userId,
+          provider: 'google',
+          providerAccountId: 'sub-1',
+          email: 'ada@example.com',
+          createdAt: now,
+        })
+      );
+    const updateSpy = vi
+      .spyOn(UserModel, 'updateOne')
+      .mockReturnValue(mockQuery({ modifiedCount: 0 }));
+
+    const { oauthAccountRepo } = createMongoOAuthRepositories();
+    const res = await oauthAccountRepo.createOrReconcileOAuthUser({
+      provider: 'google',
+      providerAccountId: 'sub-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      now,
+    });
+    expect(res.status).toBe('authenticated');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'pendingOAuth.claimToken': capturedToken,
+      }),
+      { $unset: { pendingOAuth: '' } }
+    );
+  });
+});

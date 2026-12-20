@@ -1,0 +1,360 @@
+import type { OAuthAccountDto, OAuthProvider, UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';
+import { getPrismaClient } from './client.js';
+
+interface RawOAuthStateRow {
+  id: string;
+  stateHash: string;
+  txTokenHash: string;
+  provider: string;
+  sealedCodeVerifier: string;
+  nonceHash: string | null;
+  mode: string;
+  linkingUserId: string | null;
+  returnTo: string;
+  expiresAt: Date;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  );
+}
+
+function mapUserDto(user: {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string | null;
+  role: UserRole;
+  createdAt: Date;
+}): UserDto {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    createdAt: user.createdAt.toISOString(),
+    hasPassword: user.passwordHash !== null,
+  };
+}
+
+export function createPostgresOAuthRepositories() {
+  const prisma = getPrismaClient();
+
+  const oauthStateRepo = {
+    async create(input: {
+      stateHash: string;
+      txTokenHash: string;
+      provider: OAuthProvider;
+      sealedCodeVerifier: string;
+      nonceHash: string | null;
+      mode: 'login' | 'link';
+      linkingUserId: string | null;
+      returnTo: string;
+      expiresAt: Date;
+    }) {
+      const created = await prisma.oAuthState.create({
+        data: {
+          stateHash: input.stateHash,
+          txTokenHash: input.txTokenHash,
+          provider: input.provider,
+          sealedCodeVerifier: input.sealedCodeVerifier,
+          nonceHash: input.nonceHash,
+          mode: input.mode,
+          linkingUserId: input.linkingUserId,
+          returnTo: input.returnTo,
+          expiresAt: input.expiresAt,
+        },
+      });
+      return {
+        id: created.id,
+        stateHash: created.stateHash,
+        txTokenHash: created.txTokenHash,
+        provider: created.provider as OAuthProvider,
+        sealedCodeVerifier: created.sealedCodeVerifier,
+        nonceHash: created.nonceHash,
+        mode: created.mode as 'login' | 'link',
+        linkingUserId: created.linkingUserId,
+        returnTo: created.returnTo,
+        expiresAt: created.expiresAt,
+      };
+    },
+
+    async findPendingByStateHash(input: { stateHash: string; provider: OAuthProvider }) {
+      const record = await prisma.oAuthState.findFirst({
+        where: { stateHash: input.stateHash, provider: input.provider },
+        select: { txTokenHash: true, expiresAt: true },
+      });
+      return record;
+    },
+
+    async consumeValid(input: {
+      stateHash: string;
+      provider: OAuthProvider;
+      txTokenHash: string;
+      now: Date;
+    }) {
+      const rows = await prisma.$queryRaw<RawOAuthStateRow[]>`
+        DELETE FROM "OAuthState"
+        WHERE "stateHash" = ${input.stateHash}
+          AND "provider" = ${input.provider}
+          AND "txTokenHash" = ${input.txTokenHash}
+          AND "expiresAt" > ${input.now}
+        RETURNING "id", "stateHash", "txTokenHash", "provider", "sealedCodeVerifier", "nonceHash", "mode", "linkingUserId", "returnTo", "expiresAt"
+      `;
+      const row = rows[0];
+      if (!row) return null;
+      return {
+        id: row.id,
+        stateHash: row.stateHash,
+        txTokenHash: row.txTokenHash,
+        provider: row.provider as OAuthProvider,
+        sealedCodeVerifier: row.sealedCodeVerifier,
+        nonceHash: row.nonceHash,
+        mode: row.mode as 'login' | 'link',
+        linkingUserId: row.linkingUserId,
+        returnTo: row.returnTo,
+        expiresAt: new Date(row.expiresAt),
+      };
+    },
+
+    async deleteExpired(before: Date): Promise<number> {
+      const result = await prisma.oAuthState.deleteMany({
+        where: { expiresAt: { lte: before } },
+      });
+      return result.count;
+    },
+  };
+
+  const oauthAccountRepo = {
+    async findByProviderAccount(provider: OAuthProvider, providerAccountId: string) {
+      const record = await prisma.oAuthAccount.findUnique({
+        where: {
+          provider_providerAccountId: { provider, providerAccountId },
+        },
+        include: { user: true },
+      });
+      if (!record) return null;
+      return {
+        account: {
+          id: record.id,
+          userId: record.userId,
+          provider: record.provider as OAuthProvider,
+          providerAccountId: record.providerAccountId,
+          email: record.email,
+          createdAt: record.createdAt.toISOString(),
+        },
+        user: mapUserDto(record.user),
+      };
+    },
+
+    async listByUserId(userId: string): Promise<OAuthAccountDto[]> {
+      const rows = await prisma.oAuthAccount.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'asc' },
+      });
+      return rows.map((row) => ({
+        provider: row.provider as OAuthProvider,
+        email: row.email,
+        createdAt: row.createdAt.toISOString(),
+      }));
+    },
+
+    async countByUserId(userId: string): Promise<number> {
+      return prisma.oAuthAccount.count({ where: { userId } });
+    },
+
+    async clearStalePendingOAuth(): Promise<void> {
+      // PostgreSQL uses ACID transactions and never persists pendingOAuth markers.
+    },
+
+    async createForExistingUser(input: {
+      userId: string;
+      provider: OAuthProvider;
+      providerAccountId: string;
+      email: string;
+    }) {
+      const existingByProviderId = await prisma.oAuthAccount.findUnique({
+        where: {
+          provider_providerAccountId: {
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+          },
+        },
+      });
+      if (existingByProviderId) {
+        return existingByProviderId.userId === input.userId
+          ? { status: 'conflict_already_linked_same_provider' as const }
+          : { status: 'conflict_provider_linked' as const };
+      }
+
+      const existingForUser = await prisma.oAuthAccount.findUnique({
+        where: {
+          userId_provider: {
+            userId: input.userId,
+            provider: input.provider,
+          },
+        },
+      });
+      if (existingForUser) {
+        return { status: 'conflict_already_linked_same_provider' as const };
+      }
+
+      try {
+        const created = await prisma.oAuthAccount.create({
+          data: {
+            userId: input.userId,
+            provider: input.provider,
+            providerAccountId: input.providerAccountId,
+            email: input.email.toLowerCase(),
+          },
+        });
+        return {
+          status: 'linked' as const,
+          account: {
+            id: created.id,
+            userId: created.userId,
+            provider: created.provider as OAuthProvider,
+            providerAccountId: created.providerAccountId,
+            email: created.email,
+            createdAt: created.createdAt.toISOString(),
+          },
+        };
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          const winner = await prisma.oAuthAccount.findUnique({
+            where: {
+              provider_providerAccountId: {
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+              },
+            },
+          });
+          if (winner && winner.userId !== input.userId) {
+            return { status: 'conflict_provider_linked' as const };
+          }
+          return { status: 'conflict_already_linked_same_provider' as const };
+        }
+        throw err;
+      }
+    },
+
+    async deleteByUserAndProvider(userId: string, provider: OAuthProvider): Promise<boolean> {
+      const deleted = await prisma.oAuthAccount.deleteMany({
+        where: { userId, provider },
+      });
+      return deleted.count > 0;
+    },
+
+    async createOrReconcileOAuthUser(input: {
+      provider: OAuthProvider;
+      providerAccountId: string;
+      email: string;
+      name: string;
+      now: Date;
+    }) {
+      const normalizedEmail = input.email.toLowerCase();
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const existingAccount = await tx.oAuthAccount.findUnique({
+            where: {
+              provider_providerAccountId: {
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+              },
+            },
+            include: { user: true },
+          });
+          if (existingAccount) {
+            return {
+              status: 'authenticated' as const,
+              user: mapUserDto(existingAccount.user),
+              account: {
+                id: existingAccount.id,
+                userId: existingAccount.userId,
+                provider: existingAccount.provider as OAuthProvider,
+                providerAccountId: existingAccount.providerAccountId,
+                email: existingAccount.email,
+                createdAt: existingAccount.createdAt.toISOString(),
+              },
+              created: false,
+            };
+          }
+
+          const existingUser = await tx.user.findUnique({
+            where: { email: normalizedEmail },
+          });
+          if (existingUser) {
+            return { status: 'conflict_existing_account' as const };
+          }
+
+          const createdUser = await tx.user.create({
+            data: {
+              email: normalizedEmail,
+              name: input.name,
+              passwordHash: null,
+              role: 'USER',
+            },
+          });
+
+          const createdAccount = await tx.oAuthAccount.create({
+            data: {
+              userId: createdUser.id,
+              provider: input.provider,
+              providerAccountId: input.providerAccountId,
+              email: normalizedEmail,
+            },
+          });
+
+          return {
+            status: 'authenticated' as const,
+            user: mapUserDto(createdUser),
+            account: {
+              id: createdAccount.id,
+              userId: createdAccount.userId,
+              provider: createdAccount.provider as OAuthProvider,
+              providerAccountId: createdAccount.providerAccountId,
+              email: createdAccount.email,
+              createdAt: createdAccount.createdAt.toISOString(),
+            },
+            created: true,
+          };
+        });
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          const winner = await prisma.oAuthAccount.findUnique({
+            where: {
+              provider_providerAccountId: {
+                provider: input.provider,
+                providerAccountId: input.providerAccountId,
+              },
+            },
+            include: { user: true },
+          });
+          if (winner) {
+            return {
+              status: 'authenticated' as const,
+              user: mapUserDto(winner.user),
+              account: {
+                id: winner.id,
+                userId: winner.userId,
+                provider: winner.provider as OAuthProvider,
+                providerAccountId: winner.providerAccountId,
+                email: winner.email,
+                createdAt: winner.createdAt.toISOString(),
+              },
+              created: false,
+            };
+          }
+          return { status: 'conflict_existing_account' as const };
+        }
+        throw err;
+      }
+    },
+  };
+
+  return { oauthStateRepo, oauthAccountRepo };
+}

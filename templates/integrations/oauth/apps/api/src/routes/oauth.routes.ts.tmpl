@@ -1,0 +1,144 @@
+import { Router } from 'express';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  type AuthService,
+  OAUTH_TX_COOKIE_NAME,
+  type OAuthService,
+  SESSION_COOKIE_NAME,
+  TRUSTED_PROXY_SECRET_HEADER,
+  extractTrustedClientIp,
+  getClearOAuthTxCookieOptions,
+  getOAuthTxCookieOptions,
+  getSessionCookieOptions,
+} from '{{PROJECT_SCOPE}}/core';
+import { type AuthenticatedRequest, createRequireAuth } from '../security/middleware.js';
+
+function appendQuery(appOrigin: string, path: string, key: string, value: string): string {
+  const target = new URL(path, appOrigin);
+  target.searchParams.set(key, value);
+  return target.toString();
+}
+
+function getProviderParam(raw: string | string[] | undefined): string {
+  return Array.isArray(raw) ? (raw[0] ?? '') : (raw ?? '');
+}
+
+export function createOAuthRouter(
+  oauthService: OAuthService,
+  authService: AuthService,
+  env: AppEnv
+): Router {
+  const router = Router();
+  const requireAuth = createRequireAuth(authService, env);
+
+  // Register static route before `:provider` param route.
+  router.get('/accounts', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const data = await oauthService.listAccounts(req.auth!.user.id);
+    res.status(200).json({
+      success: true,
+      message: 'Connected OAuth accounts',
+      data,
+    });
+  });
+
+  router.post('/:provider/link', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const body = req.body as { returnTo?: unknown } | undefined;
+    const returnTo = typeof body?.returnTo === 'string' ? body.returnTo : undefined;
+    const result = await oauthService.startLink({
+      provider: getProviderParam(req.params.provider),
+      userId: req.auth!.user.id,
+      returnTo,
+    });
+
+    res.cookie(OAUTH_TX_COOKIE_NAME, result.txToken, getOAuthTxCookieOptions(env));
+    res.status(200).json({
+      success: true,
+      message: 'OAuth account linking initiated',
+      data: { authorizationUrl: result.authorizationUrl },
+    });
+  });
+
+  router.delete('/:provider', requireAuth, async (req: AuthenticatedRequest, res) => {
+    await oauthService.unlinkProvider(req.auth!.user.id, getProviderParam(req.params.provider));
+    res.status(200).json({
+      success: true,
+      message: 'OAuth account unlinked',
+      data: null,
+    });
+  });
+
+  router.get('/:provider', async (req, res) => {
+    const returnTo = typeof req.query.returnTo === 'string' ? req.query.returnTo : undefined;
+    const result = await oauthService.startLogin({
+      provider: getProviderParam(req.params.provider),
+      returnTo,
+    });
+
+    res.cookie(OAUTH_TX_COOKIE_NAME, result.txToken, getOAuthTxCookieOptions(env));
+    res.redirect(302, result.authorizationUrl);
+  });
+
+  router.get('/:provider/callback', async (req, res) => {
+    const cookies = req.cookies as Record<string, string | undefined> | undefined;
+    const txCookie = cookies?.[OAUTH_TX_COOKIE_NAME];
+    const rawSession = cookies?.[SESSION_COOKIE_NAME];
+
+    let activeSessionUserId: string | undefined;
+    if (rawSession) {
+      try {
+        const session = await authService.validateSession(rawSession);
+        activeSessionUserId = session.user.id;
+      } catch {
+        activeSessionUserId = undefined;
+      }
+    }
+
+    const clientIp = extractTrustedClientIp(env, {
+      ip: req.ip,
+      trustedProxySecretHeader: req.get(TRUSTED_PROXY_SECRET_HEADER),
+    });
+
+    const result = await oauthService.handleCallback({
+      provider: getProviderParam(req.params.provider),
+      code: typeof req.query.code === 'string' ? req.query.code : undefined,
+      state: typeof req.query.state === 'string' ? req.query.state : undefined,
+      error: typeof req.query.error === 'string' ? req.query.error : undefined,
+      txCookie,
+      activeSessionUserId,
+      meta: {
+        ...clientIp,
+        userAgent: req.get('user-agent'),
+      },
+    });
+
+    if (result.outcome === 'authenticated') {
+      res.cookie(
+        SESSION_COOKIE_NAME,
+        result.rawToken,
+        getSessionCookieOptions(env, result.expiresAt)
+      );
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(env));
+      res.redirect(302, new URL(result.returnTo, env.APP_ORIGIN).toString());
+      return;
+    }
+
+    if (result.outcome === 'linked') {
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(env));
+      res.redirect(
+        302,
+        appendQuery(env.APP_ORIGIN, result.returnTo, 'oauth_linked', result.provider)
+      );
+      return;
+    }
+
+    if (result.clearTxCookie) {
+      res.clearCookie(OAUTH_TX_COOKIE_NAME, getClearOAuthTxCookieOptions(env));
+    }
+    res.redirect(
+      302,
+      appendQuery(env.APP_ORIGIN, result.returnTo, 'oauth_error', result.errorCode)
+    );
+  });
+
+  return router;
+}

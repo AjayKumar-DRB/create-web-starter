@@ -1,0 +1,225 @@
+'use client';
+
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { OAuthAccountsResponseDto, OAuthProvider } from '{{PROJECT_SCOPE}}/validation';
+import { Badge, Button, Card } from '@/components/ui/primitives';
+import { ApiClientError, apiRequest } from '@/services/api-client';
+
+const noopSubscribe = () => () => {};
+
+const PROVIDER_LABELS: Record<OAuthProvider, string> = {
+  google: 'Google',
+  github: 'GitHub',
+};
+
+const ERROR_MESSAGES: Record<string, string> = {
+  oauth_cancelled: 'Sign-in or account linking was cancelled.',
+  oauth_failed: 'Could not complete OAuth verification. Please try again.',
+  invalid_state: 'Your OAuth request expired or did not match this browser session.',
+  unverified_email: 'The provider account must have a verified primary email address.',
+  provider_unavailable: 'The OAuth provider is temporarily unavailable.',
+  account_exists:
+    'An account with this email already exists. Sign in with your password, then link the provider here.',
+  provider_already_linked: 'That provider account is already linked to another user.',
+  already_linked_same_provider: 'A matching provider account is already linked to your profile.',
+  link_session_mismatch: 'Your active session changed while linking. Please try again.',
+};
+
+export default function SecuritySettingsPage() {
+  const [state, setState] = useState<OAuthAccountsResponseDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadAccounts = useCallback(async () => {
+    try {
+      const data = await apiRequest<OAuthAccountsResponseDto>('/auth/oauth/accounts');
+      setState(data);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to load connected accounts.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const querySearch = useSyncExternalStore(
+    noopSubscribe,
+    () => window.location.search,
+    () => ''
+  );
+  const queryParams = new URLSearchParams(querySearch);
+  const queryLinked = queryParams.get('oauth_linked');
+  const queryOAuthErr = queryParams.get('oauth_error');
+  const visibleNotice =
+    notice ??
+    (queryLinked && (queryLinked === 'google' || queryLinked === 'github')
+      ? `${PROVIDER_LABELS[queryLinked]} account linked successfully.`
+      : null);
+  const visibleError =
+    error ??
+    (queryOAuthErr
+      ? (ERROR_MESSAGES[queryOAuthErr] ?? 'Unable to complete the OAuth request.')
+      : null);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<OAuthAccountsResponseDto>('/auth/oauth/accounts')
+      .then((data) => {
+        if (active) setState(data);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err instanceof ApiClientError ? err.message : 'Unable to load connected accounts.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleLink(provider: OAuthProvider) {
+    setError(null);
+    setNotice(null);
+    setBusyProvider(provider);
+    try {
+      const res = await apiRequest<{ authorizationUrl: string }>(`/auth/oauth/${provider}/link`, {
+        method: 'POST',
+        body: JSON.stringify({ returnTo: '/settings/security' }),
+      });
+      window.location.assign(res.authorizationUrl);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to start account linking.');
+      setBusyProvider(null);
+    }
+  }
+
+  async function handleUnlink(provider: OAuthProvider) {
+    setError(null);
+    setNotice(null);
+    setBusyProvider(provider);
+    try {
+      await apiRequest(`/auth/oauth/${provider}`, { method: 'DELETE' });
+      setNotice(`${PROVIDER_LABELS[provider]} account disconnected.`);
+      await loadAccounts();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : 'Unable to disconnect account.');
+    } finally {
+      setBusyProvider(null);
+    }
+  }
+
+  const accounts = state?.accounts ?? [];
+  const enabledProviders = state?.enabledProviders ?? [];
+  const hasPassword = state?.hasPassword ?? false;
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-1">
+        <Badge>Security</Badge>
+        <h1 className="text-2xl font-medium tracking-tight">Connected Accounts</h1>
+        <p className="text-sm opacity-70">
+          Manage external sign-in providers linked to your account. Automatic email merging is
+          disabled; link providers explicitly while signed in.
+        </p>
+      </div>
+
+      {visibleNotice && (
+        <output className="block rounded-md border border-border bg-secondary px-3 py-2 text-sm">
+          {visibleNotice}
+        </output>
+      )}
+
+      {visibleError && (
+        <div
+          role="alert"
+          className="rounded-md border border-error/40 bg-error/10 px-3 py-2 text-sm text-error"
+        >
+          {visibleError}
+        </div>
+      )}
+
+      <Card className="space-y-4">
+        <div className="flex items-center justify-between gap-4 border-b border-border pb-3">
+          <div>
+            <h2 className="text-base font-medium">Sign-in methods</h2>
+            <p className="text-xs opacity-65">
+              {hasPassword
+                ? 'Password authentication is active on this account.'
+                : 'This account is passwordless. Keep at least one linked provider active to avoid lockout.'}
+            </p>
+          </div>
+          <Badge variant={hasPassword ? 'secondary' : 'muted'}>
+            {hasPassword ? 'Password set' : 'Passwordless'}
+          </Badge>
+        </div>
+
+        {loading ? (
+          <p className="font-mono text-xs opacity-60">Loading connected providers...</p>
+        ) : (
+          <div className="divide-y divide-border">
+            {enabledProviders.map((provider) => {
+              const linkedAccount = accounts.find((a) => a.provider === provider);
+              const wouldLockOut =
+                Boolean(linkedAccount) && !hasPassword && accounts.length - 1 === 0;
+              const isBusy = busyProvider === provider;
+
+              return (
+                <div
+                  key={provider}
+                  className="flex flex-wrap items-center justify-between gap-4 py-3"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium">{PROVIDER_LABELS[provider]}</span>
+                      <Badge variant={linkedAccount ? 'secondary' : 'muted'}>
+                        {linkedAccount ? 'Connected' : 'Not linked'}
+                      </Badge>
+                    </div>
+                    <p className="font-mono text-xs opacity-60">
+                      {linkedAccount
+                        ? `${linkedAccount.email} · Linked ${new Date(linkedAccount.createdAt).toLocaleDateString()}`
+                        : `Link your ${PROVIDER_LABELS[provider]} account to sign in with it.`}
+                    </p>
+                  </div>
+
+                  {linkedAccount ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      disabled={isBusy || wouldLockOut}
+                      title={
+                        wouldLockOut
+                          ? 'Link another provider before removing your only sign-in method.'
+                          : undefined
+                      }
+                      onClick={() => void handleUnlink(provider)}
+                    >
+                      {isBusy ? 'Removing...' : 'Unlink'}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleLink(provider)}
+                    >
+                      {isBusy ? 'Redirecting...' : `Connect ${PROVIDER_LABELS[provider]}`}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

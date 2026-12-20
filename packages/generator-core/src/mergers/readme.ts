@@ -14,6 +14,10 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
     mongodbPort,
     redis,
     redisPort,
+    oauthProviders,
+    hasOAuth,
+    hasGoogleOAuth,
+    hasGithubOAuth,
   } = config;
 
   const isSeparate = structure === 'separate';
@@ -35,6 +39,13 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
     `- **Backend:** ${backendLabel} (TypeScript)`,
     `- **Databases:** ${dbSummary}`,
     `- **Redis:** ${redis ? `enabled (port \`${redisPort}\`)` : 'disabled (in-memory rate limit fallback)'}`,
+    ...(hasOAuth
+      ? [
+          `- **Social Sign-In:** ${oauthProviders
+            .map((p) => (p === 'google' ? 'Google (OIDC + PKCE)' : 'GitHub (OAuth 2.0 + PKCE)'))
+            .join(', ')}`,
+        ]
+      : []),
     '- **Tooling:** Vite+ (`vp check`, `vp test`, `vp run`)',
     '- **Runtime Policy:** Node.js `^22.21.0 || ^24.10.0 || ^26.0.0` (`.node-version`: `24.24.0`), `pnpm@11.29.1`',
     '',
@@ -255,14 +266,59 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
     );
   }
 
+  lines.push('## Security & Architecture Notes', '');
+
+  if (hasOAuth) {
+    const envTarget = isSeparate ? 'backend/.env' : '.env';
+    lines.push(
+      '### Social Sign-In (Google & GitHub OAuth)',
+      '',
+      '> This generator configures **Google and GitHub social sign-in** (not enterprise SAML/SCIM) for newly generated applications. Complete or cancel an active OAuth sign-in or linking flow before starting another in the same browser (`ws_oauth_tx` tracks one active transaction per browser).',
+      '',
+      `1. **Generate \`OAUTH_STATE_SECRET\`** (64 hex chars / 32 random bytes, independent of \`SESSION_SECRET\`) in \`${envTarget}\`:`,
+      '   ```bash',
+      '   openssl rand -hex 32',
+      '   # Cross-platform / Windows alternative:',
+      `   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`,
+      '   ```',
+      '   All backend instances behind a load balancer must share the exact same `OAUTH_STATE_SECRET`. Rotating it invalidates only in-flight OAuth transactions (max 10-minute window) without affecting existing `ws_session` cookies.'
+    );
+    if (hasGoogleOAuth) {
+      lines.push(
+        '2. **Google OAuth 2.0 Client ID (Google Cloud Console):**',
+        '   - Create an **OAuth 2.0 Client ID** of type **Web application**.',
+        '   - Configure the OAuth consent screen with scopes `openid`, `email`, and `profile`.',
+        '   - Add Authorized JavaScript origin: `http://localhost:3000` (or your `APP_ORIGIN`).',
+        '   - Add Authorized redirect URI: `http://localhost:3000/api/v1/auth/oauth/google/callback` (or `${API_PUBLIC_URL}/api/v1/auth/oauth/google/callback` in same-site cross-origin mode).',
+        `   - Set \`GOOGLE_CLIENT_ID\` and \`GOOGLE_CLIENT_SECRET\` in \`${envTarget}\`. Optional \`GOOGLE_ALLOWED_AUDIENCES\` defaults to empty (only \`GOOGLE_CLIENT_ID\` is accepted in \`aud\`).`
+      );
+    }
+    if (hasGithubOAuth) {
+      lines.push(
+        `${hasGoogleOAuth ? '3' : '2'}. **GitHub OAuth App (GitHub Developer Settings):**`,
+        '   - Register a new **OAuth App**.',
+        '   - Set Homepage URL: `http://localhost:3000` (or your `APP_ORIGIN`).',
+        '   - Set Authorization callback URL: `http://localhost:3000/api/v1/auth/oauth/github/callback` (or `${API_PUBLIC_URL}/api/v1/auth/oauth/github/callback` in same-site cross-origin mode).',
+        `   - Generate a client secret and set \`GITHUB_CLIENT_ID\` and \`GITHUB_CLIENT_SECRET\` in \`${envTarget}\`.`
+      );
+    }
+    lines.push(
+      '',
+      '- **Deployment & Cookie Rules:** Supports **same-origin** (`/api` proxy) and **same-site cross-origin** (matching scheme and PSL registrable domain, e.g., `https://app.example.com` + `https://api.example.com`, with `NEXT_PUBLIC_API_BASE=https://api.example.com/api`). Cross-site OAuth deployments are rejected at startup. Leave `COOKIE_DOMAIN` blank for host-only cookies; if set, it must be a valid parent domain shared by frontend and API hosts.',
+      '- **Explicit Linking Only:** Existing password-based or `ADMIN` accounts are never automatically merged by matching email. Sign in with your existing method and link providers explicitly from `/settings/security`.',
+      '- **Secrets Isolation:** Never place `OAUTH_STATE_SECRET`, `GOOGLE_CLIENT_SECRET`, or `GITHUB_CLIENT_SECRET` in `frontend/.env` or client bundles.',
+      ''
+    );
+  }
+
   lines.push(
-    '## Security & Architecture Notes',
-    '',
     '- Passwords hashed with Argon2id (`@node-rs/argon2`); opaque 256-bit sessions stored as SHA-256 hashes directly verified against `' +
       `${primaryDatabase}\` (no stale session cache).`,
     '- Rate-limit identifiers use keyed HMAC-SHA-256 (`RATE_LIMIT_HMAC_SECRET` or derived from `SESSION_SECRET`) so raw emails/IPs are never exposed in Redis keys.',
     "- Production or HTTPS startup fails fast if `SESSION_SECRET` is missing, placeholder-valued, trivial, or under 32 characters (`openssl rand -hex 32` or `node -e \"console.log(require('node:crypto').randomBytes(32).toString('hex'))\"`).",
-    '- Cookies use `HttpOnly`, `SameSite=Lax` (`same-origin` proxy) or `SameSite=None; Secure` (`cross-origin`), with strict `Origin` + Fetch Metadata checks and constant-time session-bound `X-CSRF-Token` verification on all authenticated mutations (including logout) in both modes.',
+    hasOAuth
+      ? '- Cookies use `HttpOnly`, `SameSite=Lax` (both `same-origin` proxy and PSL-validated same-site `cross-origin` modes, with `Secure` in HTTPS/production), strict `Origin` + Fetch Metadata checks, and constant-time session-bound `X-CSRF-Token` verification on all authenticated mutations (including logout).'
+      : '- Cookies use `HttpOnly`, `SameSite=Lax` (`same-origin` proxy) or `SameSite=None; Secure` (`cross-origin`), with strict `Origin` + Fetch Metadata checks and constant-time session-bound `X-CSRF-Token` verification on all authenticated mutations (including logout) in both modes.',
     '- **Trusted Ingress & Proxy Boundaries:** Local dev (`TRUST_PROXY=false`, `TRUST_PROXY_EDGE_HEADERS=false`) strips forwarded headers and uses account-scoped throttling rather than per-IP buckets because `127.0.0.1` cannot distinguish remote clients. For production per-IP rate limiting, place an ingress (Nginx/Caddy/ALB) that overwrites client IP headers, restrict direct access to the API port (or set a 32+ char `TRUSTED_PROXY_SECRET`), and configure matching `TRUST_PROXY` hops + `TRUST_PROXY_EDGE_HEADERS=true` (`same-origin`).',
     '- **HTTP Security Headers & CSP:** Frontend uses per-request nonce CSP (`src/proxy.ts`), requiring dynamic SSR rendering (`force-dynamic`) rather than static CDN caching; backend uses Helmet (`no-store` on `/api/v1/auth/*`, `/notes`, `/health`). Production HTTPS emits `Strict-Transport-Security: max-age=31536000` (`HSTS_INCLUDE_SUBDOMAINS=true` opt-in).',
     '- **Docker Loopback Binding:** Compose binds DB/Redis ports to `127.0.0.1` by default so unauthenticated dev MongoDB/Redis containers are not exposed on LAN/public interfaces. Enable database/Redis authentication and TLS before exposing services beyond loopback.',

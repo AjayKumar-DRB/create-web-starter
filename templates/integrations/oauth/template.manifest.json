@@ -1,0 +1,62 @@
+{
+  "id": "integrations/oauth",
+  "description": "Optional Google and GitHub OAuth / OIDC sign-in with PKCE, cookie-bound state, and explicit account linking",
+  "catalogAdditions": {
+    "jose": "^6.3.1",
+    "tldts": "^7.6.9"
+  },
+  "packageMerges": {
+    "packages/config/package.json": {
+      "dependencies": {
+        "tldts": "catalog:"
+      }
+    },
+    "packages/core/package.json": {
+      "dependencies": {
+        "jose": "catalog:"
+      }
+    },
+    "packages/database/package.json": {
+      "devDependencies": {
+        "vitest": "catalog:"
+      }
+    }
+  },
+  "envVars": [
+    {
+      "key": "API_PUBLIC_URL",
+      "value": "",
+      "comment": "Required only when AUTH_DEPLOYMENT_MODE=cross-origin with OAuth (same-site origin, e.g. https://api.example.com)"
+    },
+    {
+      "key": "OAUTH_STATE_SECRET",
+      "value": "replace-with-64-hex-chars-from-openssl-rand-hex-32",
+      "comment": "Backend-only 32-byte key as 64 hex chars for HKDF + AES-256-GCM PKCE sealing (generate via `openssl rand -hex 32`)"
+    },
+    {
+      "key": "GOOGLE_CLIENT_ID",
+      "value": "replace-with-google-client-id",
+      "comment": "Google OAuth 2.0 Web Client ID (backend-only)"
+    },
+    {
+      "key": "GOOGLE_CLIENT_SECRET",
+      "value": "replace-with-google-client-secret",
+      "comment": "Google OAuth 2.0 Web Client Secret (backend-only; never expose to frontend)"
+    },
+    {
+      "key": "GOOGLE_ALLOWED_AUDIENCES",
+      "value": "",
+      "comment": "Optional comma-separated extra trusted Google OIDC aud claims alongside GOOGLE_CLIENT_ID"
+    },
+    {
+      "key": "GITHUB_CLIENT_ID",
+      "value": "replace-with-github-client-id",
+      "comment": "GitHub OAuth App Client ID (backend-only)"
+    },
+    {
+      "key": "GITHUB_CLIENT_SECRET",
+      "value": "replace-with-github-client-secret",
+      "comment": "GitHub OAuth App Client Secret (backend-only; never expose to frontend)"
+    }
+  ]
+}

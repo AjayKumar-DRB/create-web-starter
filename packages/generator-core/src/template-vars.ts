@@ -12,6 +12,10 @@ export interface TemplateContext {
   HAS_POSTGRES: string;
   HAS_MONGODB: string;
   HAS_REDIS: string;
+  HAS_OAUTH: string;
+  HAS_GOOGLE_OAUTH: string;
+  HAS_GITHUB_OAUTH: string;
+  OAUTH_PROVIDERS: string;
   POSTGRES_PORT: string;
   MONGODB_PORT: string;
   REDIS_PORT: string;
@@ -54,6 +58,10 @@ export function createTemplateContext(config: GeneratorConfig): TemplateContext 
     HAS_POSTGRES: String(config.hasPostgres),
     HAS_MONGODB: String(config.hasMongodb),
     HAS_REDIS: String(config.redis),
+    HAS_OAUTH: String(config.hasOAuth),
+    HAS_GOOGLE_OAUTH: String(config.hasGoogleOAuth),
+    HAS_GITHUB_OAUTH: String(config.hasGithubOAuth),
+    OAUTH_PROVIDERS: config.oauthProviders.join(','),
     POSTGRES_PORT: String(config.postgresPort),
     MONGODB_PORT: String(config.mongodbPort),
     REDIS_PORT: String(config.redisPort),
@@ -93,9 +101,58 @@ export function normalizeOutputRelPath(relPath: string): string {
   return parts.join('/');
 }
 
+export function processConditionalBlocks(content: string, ctx: TemplateContext): string {
+  const flags = new Map<string, boolean>([
+    ['HAS_POSTGRES', ctx.HAS_POSTGRES === 'true'],
+    ['HAS_MONGODB', ctx.HAS_MONGODB === 'true'],
+    ['HAS_REDIS', ctx.HAS_REDIS === 'true'],
+    ['HAS_OAUTH', ctx.HAS_OAUTH === 'true'],
+    ['HAS_GOOGLE_OAUTH', ctx.HAS_GOOGLE_OAUTH === 'true'],
+    ['HAS_GITHUB_OAUTH', ctx.HAS_GITHUB_OAUTH === 'true'],
+    ['PRIMARY_POSTGRES', ctx.PRIMARY_DB === 'postgres'],
+    ['PRIMARY_MONGODB', ctx.PRIMARY_DB === 'mongodb'],
+    ['PRIMARY_POSTGRES_WITH_OAUTH', ctx.PRIMARY_DB === 'postgres' && ctx.HAS_OAUTH === 'true'],
+    ['PRIMARY_MONGODB_WITH_OAUTH', ctx.PRIMARY_DB === 'mongodb' && ctx.HAS_OAUTH === 'true'],
+    ['BACKEND_EXPRESS', ctx.BACKEND === 'express'],
+    ['BACKEND_NESTJS', ctx.BACKEND === 'nestjs'],
+  ]);
+
+  // Iteratively evaluate innermost {{#if FLAG}}...{{else}}...{{/if}} blocks
+  // supporting nested conditionals safely with zero regex backtracking issues.
+  let output = content;
+  const blockRe = /\{\{#if\s+([A-Z0-9_]+)\}\}((?:(?!\{\{#if\s)[\s\S])*?)\{\{\/if\}\}/;
+
+  for (let i = 0; i < 256; i += 1) {
+    const match = blockRe.exec(output);
+    if (!match) break;
+    const [fullMatch, flagName, body] = match;
+    if (!flags.has(flagName)) {
+      throw new Error(`Unknown template conditional flag "${flagName}"`);
+    }
+    const isEnabled = flags.get(flagName) === true;
+    const elseIdx = body.indexOf('{{else}}');
+    const chosen =
+      elseIdx === -1
+        ? isEnabled
+          ? body
+          : ''
+        : isEnabled
+          ? body.slice(0, elseIdx)
+          : body.slice(elseIdx + '{{else}}'.length);
+    output = `${output.slice(0, match.index)}${chosen}${output.slice(match.index + fullMatch.length)}`;
+  }
+
+  if (output.includes('{{#if') || output.includes('{{/if}}')) {
+    throw new Error('Unbalanced or unresolved {{#if}} conditional block in template');
+  }
+
+  return output;
+}
+
 export function interpolateTemplate(content: string, ctx: TemplateContext): string {
+  const afterConditionals = processConditionalBlocks(content, ctx);
   const entries = new Map<string, string>(Object.entries(ctx));
-  return content.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key: string) => {
+  return afterConditionals.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key: string) => {
     return entries.get(key) ?? match;
   });
 }

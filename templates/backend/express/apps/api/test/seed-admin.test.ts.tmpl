@@ -30,7 +30,12 @@ function createSeedTestContainer(): { container: RuntimeContainer; users: Stored
           createdAt: found.createdAt,
         };
       },
-      async create(input: { email: string; name: string; passwordHash: string; role: UserRole }) {
+      async create(input: {{#if HAS_OAUTH}}{
+        email: string;
+        name: string;
+        passwordHash: string | null;
+        role: UserRole;
+      }{{else}}{ email: string; name: string; passwordHash: string; role: UserRole }{{/if}}) {
         const stored: StoredUser = {
           id: `u_${seq++}`,
           email: input.email.toLowerCase(),
@@ -66,7 +71,42 @@ function createSeedTestContainer(): { container: RuntimeContainer; users: Stored
       async upsert(cfg) {
         return cfg;
       },
+    },{{#if HAS_OAUTH}}
+    oauthAccountRepo: {
+      async findByProviderAccount() {
+        return null;
+      },
+      async listByUserId() {
+        return [];
+      },
+      async countByUserId() {
+        return 0;
+      },
+      async clearStalePendingOAuth() {},
+      async createForExistingUser() {
+        return { status: 'conflict_provider_linked' as const };
+      },
+      async deleteByUserAndProvider() {
+        return false;
+      },
+      async createOrReconcileOAuthUser() {
+        return { status: 'conflict_existing_account' as const };
+      },
     },
+    oauthStateRepo: {
+      async create(input) {
+        return { id: `st_${seq++}`, ...input };
+      },
+      async findPendingByStateHash() {
+        return null;
+      },
+      async consumeValid() {
+        return null;
+      },
+      async deleteExpired() {
+        return 0;
+      },
+    },{{/if}}
     noteRepo: null,
     cache: new NoopCacheStore(),
     rateLimiter: new InMemoryRateLimiter(),

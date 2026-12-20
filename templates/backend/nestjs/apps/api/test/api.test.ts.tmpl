@@ -21,7 +21,20 @@ import {
 } from '{{PROJECT_SCOPE}}/core';
 import { AppModule } from '../src/app.module.js';
 import { TOKENS } from '../src/common/tokens.js';
-import { configureNestApp } from '../src/configure-app.js';
+import { configureNestApp } from '../src/configure-app.js';{{#if HAS_OAUTH}}
+
+const OAUTH_TEST_ENV: Record<string, string> = {
+  OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',{{#if HAS_GOOGLE_OAUTH}}
+  GOOGLE_CLIENT_ID: 'google-client-id-test',
+  GOOGLE_CLIENT_SECRET: 'google-client-secret-test',{{/if}}{{#if HAS_GITHUB_OAUTH}}
+  GITHUB_CLIENT_ID: 'github-client-id-test',
+  GITHUB_CLIENT_SECRET: 'github-client-secret-test',{{/if}}
+};
+const loadTestEnv = (overrides: Record<string, string | undefined> = {}) =>
+  loadEnv({ NODE_ENV: 'test', ...OAUTH_TEST_ENV, ...overrides });{{else}}
+
+const loadTestEnv = (overrides: Record<string, string | undefined> = {}) =>
+  loadEnv({ NODE_ENV: 'test', ...overrides });{{/if}}
 
 function createInMemoryContainer(): RuntimeContainer & {
   expireAllSessions(): void;
@@ -61,7 +74,12 @@ function createInMemoryContainer(): RuntimeContainer & {
         if (!u) return null;
         return { id: u.id, email: u.email, name: u.name, role: u.role, createdAt: u.createdAt };
       },
-      async create(input: { email: string; name: string; passwordHash: string; role: UserRole }) {
+      async create(input: {{#if HAS_OAUTH}}{
+        email: string;
+        name: string;
+        passwordHash: string | null;
+        role: UserRole;
+      }{{else}}{ email: string; name: string; passwordHash: string; role: UserRole }{{/if}}) {
         const id = `u_${seq++}`;
         const stored: StoredUser = {
           id,
@@ -118,7 +136,42 @@ function createInMemoryContainer(): RuntimeContainer & {
         activeTheme = config;
         return config;
       },
+    },{{#if HAS_OAUTH}}
+    oauthAccountRepo: {
+      async findByProviderAccount() {
+        return null;
+      },
+      async listByUserId() {
+        return [];
+      },
+      async countByUserId() {
+        return 0;
+      },
+      async clearStalePendingOAuth() {},
+      async createForExistingUser() {
+        return { status: 'conflict_provider_linked' as const };
+      },
+      async deleteByUserAndProvider() {
+        return false;
+      },
+      async createOrReconcileOAuthUser() {
+        return { status: 'conflict_existing_account' as const };
+      },
     },
+    oauthStateRepo: {
+      async create(input) {
+        return { id: `st_${seq++}`, ...input };
+      },
+      async findPendingByStateHash() {
+        return null;
+      },
+      async consumeValid() {
+        return null;
+      },
+      async deleteExpired() {
+        return 0;
+      },
+    },{{/if}}
     noteRepo: null,
     cache: new NoopCacheStore(),
     rateLimiter: new InMemoryRateLimiter(),
@@ -157,7 +210,7 @@ async function runNestProxyProbe(
       },
     },
   };
-  const env = loadEnv({ NODE_ENV: 'test', TRUST_PROXY: trustProxyRaw, ...extraEnv });
+  const env = loadTestEnv({ TRUST_PROXY: trustProxyRaw, ...extraEnv });
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.register(container, env)],
   }).compile();
@@ -198,12 +251,13 @@ describe('NestJS API Auth & Theme Contract', () => {
 
   beforeAll(async () => {
     containerRef = createInMemoryContainer();
+    const env = loadTestEnv();
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.register(containerRef)],
+      imports: [AppModule.register(containerRef, env)],
     }).compile();
 
     const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
-    configureNestApp(nestApp, loadEnv());
+    configureNestApp(nestApp, env);
     await nestApp.init();
     await nestApp.listen(0);
     appUrl = await nestApp.getUrl();
@@ -303,10 +357,10 @@ describe('NestJS API Auth & Theme Contract', () => {
 
   it('enforces logout CSRF rules across all 6 session states in cross-origin mode', async () => {
     const container = createInMemoryContainer();
-    const env = loadEnv({
-      NODE_ENV: 'test',
+    const env = loadTestEnv({
       AUTH_DEPLOYMENT_MODE: 'cross-origin',
-      APP_ORIGIN: 'https://app.example.com',
+      APP_ORIGIN: 'https://app.example.com',{{#if HAS_OAUTH}}
+      API_PUBLIC_URL: 'https://api.example.com',{{/if}}
       CORS_ORIGIN: 'https://app.example.com',
     });
     const moduleRef = await Test.createTestingModule({
@@ -431,11 +485,12 @@ describe('NestJS API Auth & Theme Contract', () => {
         },
       },
     };
+    const env = loadTestEnv();
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.register(failingSecondary)],
+      imports: [AppModule.register(failingSecondary, env)],
     }).compile();
     const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
-    configureNestApp(nestApp, loadEnv());
+    configureNestApp(nestApp, env);
     await nestApp.init();
     await nestApp.listen(0);
     const url = await nestApp.getUrl();

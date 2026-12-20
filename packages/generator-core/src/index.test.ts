@@ -230,5 +230,72 @@ describe('generator-core utilities', () => {
       'utf8'
     );
     expect(sepMongoBeYaml).toBe('allowBuilds:\n  esbuild: true\n');
-  });
+  }, 30_000);
+
+  it('keeps zero OAuth footprint when disabled and isolates provider secrets when enabled', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'ws-oauth-gen-'));
+    tempDirs.push(tmp);
+    const templatesRoot = path.resolve(import.meta.dirname, '../../../templates');
+
+    const disabledDir = path.join(tmp, 'no-oauth');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'no-oauth',
+        structure: 'monorepo',
+        backend: 'express',
+        database: 'postgres',
+      }),
+      templatesRoot,
+      targetDir: disabledDir,
+    });
+    const disabledEnv = await fs.readFile(path.join(disabledDir, '.env.example'), 'utf8');
+    const disabledCorePkg = await fs.readFile(
+      path.join(disabledDir, 'packages/core/package.json'),
+      'utf8'
+    );
+    const disabledConfigPkg = await fs.readFile(
+      path.join(disabledDir, 'packages/config/package.json'),
+      'utf8'
+    );
+    expect(disabledEnv).not.toContain('OAUTH_STATE_SECRET');
+    expect(disabledEnv).not.toContain('GOOGLE_CLIENT_ID');
+    expect(disabledEnv).not.toContain('GITHUB_CLIENT_ID');
+    expect(disabledCorePkg).not.toContain('jose');
+    expect(disabledConfigPkg).not.toContain('tldts');
+    await expect(
+      fs.stat(path.join(disabledDir, 'apps/web/src/components/auth/oauth-buttons.tsx'))
+    ).rejects.toThrow();
+
+    const googleOnlyDir = path.join(tmp, 'google-only-sep');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'google-only-sep',
+        structure: 'separate',
+        backend: 'nestjs',
+        database: 'mongodb',
+        oauth: ['google'],
+      }),
+      templatesRoot,
+      targetDir: googleOnlyDir,
+    });
+    const feEnv = await fs.readFile(path.join(googleOnlyDir, 'frontend/.env.example'), 'utf8');
+    const beEnv = await fs.readFile(path.join(googleOnlyDir, 'backend/.env.example'), 'utf8');
+    const bePkg = await fs.readFile(path.join(googleOnlyDir, 'backend/package.json'), 'utf8');
+    expect(feEnv).toContain('APP_ORIGIN=');
+    expect(feEnv).not.toContain('OAUTH_STATE_SECRET');
+    expect(feEnv).not.toContain('GOOGLE_CLIENT_SECRET');
+    expect(feEnv).not.toContain('GOOGLE_CLIENT_ID');
+    expect(beEnv).toContain('OAUTH_STATE_SECRET=');
+    expect(beEnv).toContain('GOOGLE_CLIENT_ID=');
+    expect(beEnv).toContain('GOOGLE_CLIENT_SECRET=');
+    expect(beEnv).not.toContain('GITHUB_CLIENT_ID');
+    expect(bePkg).toContain('"jose"');
+    expect(bePkg).toContain('"tldts"');
+    await expect(
+      fs.stat(path.join(googleOnlyDir, 'backend/src/shared/core/providers/google.ts'))
+    ).resolves.toBeDefined();
+    await expect(
+      fs.stat(path.join(googleOnlyDir, 'backend/src/shared/core/providers/github.ts'))
+    ).rejects.toThrow();
+  }, 30_000);
 });

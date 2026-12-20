@@ -8,9 +8,11 @@ import {
   BackendFrameworkSchema,
   DatabaseOptionSchema,
   FrontendFrameworkSchema,
+  type OAuthProvider,
   PortSchema,
   PrimaryDatabaseSchema,
   ProjectStructureSchema,
+  parseOAuthSelection,
   resolveGeneratorConfig,
 } from '@web-starter/schemas';
 import { defineCommand, runMain } from 'citty';
@@ -38,6 +40,7 @@ const KNOWN_ARG_KEYS = new Set([
   'redis',
   'redis-port',
   'redisPort',
+  'oauth',
   'install',
   'overwrite',
   'dry-run',
@@ -196,6 +199,10 @@ const main = defineCommand({
       type: 'string',
       description: 'Redis host port (default: 6379)',
     },
+    oauth: {
+      type: 'string',
+      description: 'Social sign-in providers (none | google | github | both | google,github)',
+    },
     install: {
       type: 'boolean',
       description: 'Run pnpm install after generation (--install / --no-install)',
@@ -235,6 +242,14 @@ const main = defineCommand({
       );
       const parsedMongodbPort = parseOptionFlag('--mongodb-port', PortSchema, args['mongodb-port']);
       const parsedRedisPort = parseOptionFlag('--redis-port', PortSchema, args['redis-port']);
+      let parsedOAuth: OAuthProvider[] | undefined;
+      if (args.oauth !== undefined) {
+        try {
+          parsedOAuth = parseOAuthSelection(args.oauth);
+        } catch (err) {
+          throw new CliUsageError(formatFriendlyError(err));
+        }
+      }
 
       if (
         parsedDatabase &&
@@ -279,6 +294,7 @@ const main = defineCommand({
             mongodbPort: parsedMongodbPort ?? 27017,
             redis: args.redis ?? false,
             redisPort: parsedRedisPort ?? 6379,
+            oauth: parsedOAuth ?? [],
             install: args.install ?? false,
             overwrite: args.overwrite,
             dryRun: args['dry-run'],
@@ -294,6 +310,7 @@ const main = defineCommand({
             mongodbPort: parsedMongodbPort,
             redis: args.redis,
             redisPort: parsedRedisPort,
+            oauth: parsedOAuth,
             install: args.install,
             overwrite: args.overwrite,
             dryRun: args['dry-run'],
@@ -391,6 +408,7 @@ const main = defineCommand({
           targetDir,
           installed,
           hasPostgres: config.hasPostgres,
+          oauthProviders: config.oauthProviders,
         });
       }
     } catch (err) {

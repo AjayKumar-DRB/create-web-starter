@@ -1,0 +1,415 @@
+{{#if BACKEND_NESTJS}}import 'reflect-metadata';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+{{/if}}import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from '{{PROJECT_SCOPE}}/config';
+import {
+  InMemoryRateLimiter,
+  NoopCacheStore,
+  OAUTH_TX_COOKIE_NAME,
+  OAUTH_TX_COOKIE_PATH,
+  type OAuthProviderAdapter,
+  type RuntimeContainer,
+  type StoredOAuthAccount,
+  type StoredOAuthState,
+  type StoredSession,
+  type StoredUser,
+} from '{{PROJECT_SCOPE}}/core';
+import type { OAuthProvider, UserDto, UserRole } from '{{PROJECT_SCOPE}}/validation';{{#if BACKEND_EXPRESS}}
+import { createApp } from '../src/app.js';{{else}}
+import { AppModule } from '../src/app.module.js';
+import { configureNestApp } from '../src/configure-app.js';{{/if}}
+
+const PRIMARY_PROVIDER: OAuthProvider = {{#if HAS_GOOGLE_OAUTH}}'google'{{else}}'github'{{/if}};
+
+function createOAuthTestContainer() {
+  const users = new Map<string, StoredUser>();
+  const sessions = new Map<string, StoredSession>();
+  const states = new Map<string, StoredOAuthState>();
+  const accounts: StoredOAuthAccount[] = [];
+  let seq = 1;
+
+  const container: RuntimeContainer = {
+    userRepo: {
+      async findByEmail(email) {
+        for (const u of users.values()) {
+          if (u.email === email.toLowerCase()) return u;
+        }
+        return null;
+      },
+      async findById(id) {
+        const u = users.get(id);
+        if (!u) return null;
+        return {
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          role: u.role,
+          createdAt: u.createdAt,
+          hasPassword: u.passwordHash !== null,
+        };
+      },
+      async create(input: {
+        email: string;
+        name: string;
+        passwordHash: string | null;
+        role: UserRole;
+      }) {
+        const id = `u_${seq++}`;
+        const stored: StoredUser = {
+          id,
+          email: input.email.toLowerCase(),
+          name: input.name,
+          passwordHash: input.passwordHash,
+          role: input.role,
+          createdAt: new Date().toISOString(),
+          hasPassword: input.passwordHash !== null,
+        };
+        users.set(id, stored);
+        const dto: UserDto = {
+          id: stored.id,
+          email: stored.email,
+          name: stored.name,
+          role: stored.role,
+          createdAt: stored.createdAt,
+          hasPassword: stored.hasPassword,
+        };
+        return dto;
+      },
+    },
+    sessionRepo: {
+      async create(input) {
+        const record: StoredSession = {
+          id: `s_${seq++}`,
+          userId: input.userId,
+          tokenHash: input.tokenHash,
+          csrfToken: input.csrfToken,
+          expiresAt: input.expiresAt,
+          revokedAt: null,
+        };
+        sessions.set(input.tokenHash, record);
+        return record;
+      },
+      async findValidByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        const u = users.get(s.userId);
+        if (!u) return null;
+        return {
+          session: s,
+          user: {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            role: u.role,
+            createdAt: u.createdAt,
+            hasPassword: u.passwordHash !== null,
+          },
+        };
+      },
+      async revokeByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (s) s.revokedAt = new Date();
+      },
+    },
+    themeRepo: {
+      async getActive() {
+        return null;
+      },
+      async upsert(config) {
+        return config;
+      },
+    },
+    oauthStateRepo: {
+      async create(input) {
+        const row: StoredOAuthState = { id: `st_${seq++}`, ...input };
+        states.set(row.stateHash, row);
+        return row;
+      },
+      async findPendingByStateHash({ stateHash, provider }) {
+        const row = states.get(stateHash);
+        if (!row || row.provider !== provider) return null;
+        return { txTokenHash: row.txTokenHash, expiresAt: row.expiresAt };
+      },
+      async consumeValid({ stateHash, provider, txTokenHash, now }) {
+        const row = states.get(stateHash);
+        if (
+          !row ||
+          row.provider !== provider ||
+          row.txTokenHash !== txTokenHash ||
+          row.expiresAt <= now
+        ) {
+          return null;
+        }
+        states.delete(stateHash);
+        return row;
+      },
+      async deleteExpired() {
+        return 0;
+      },
+    },
+    oauthAccountRepo: {
+      async findByProviderAccount(provider, providerAccountId) {
+        const acct = accounts.find(
+          (a) => a.provider === provider && a.providerAccountId === providerAccountId
+        );
+        if (!acct) return null;
+        const u = users.get(acct.userId);
+        if (!u) return null;
+        return {
+          account: acct,
+          user: {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            role: u.role,
+            createdAt: u.createdAt,
+            hasPassword: u.passwordHash !== null,
+          },
+        };
+      },
+      async listByUserId(userId) {
+        return accounts
+          .filter((a) => a.userId === userId)
+          .map((a) => ({ provider: a.provider, email: a.email, createdAt: a.createdAt }));
+      },
+      async countByUserId(userId) {
+        return accounts.filter((a) => a.userId === userId).length;
+      },
+      async clearStalePendingOAuth() {},
+      async createForExistingUser(input) {
+        if (
+          accounts.some(
+            (a) =>
+              a.provider === input.provider &&
+              a.providerAccountId === input.providerAccountId &&
+              a.userId !== input.userId
+          )
+        ) {
+          return { status: 'conflict_provider_linked' as const };
+        }
+        if (accounts.some((a) => a.userId === input.userId && a.provider === input.provider)) {
+          return { status: 'conflict_already_linked_same_provider' as const };
+        }
+        const created: StoredOAuthAccount = {
+          id: `oa_${seq++}`,
+          userId: input.userId,
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+          email: input.email.toLowerCase(),
+          createdAt: new Date().toISOString(),
+        };
+        accounts.push(created);
+        return { status: 'linked' as const, account: created };
+      },
+      async deleteByUserAndProvider(userId, provider) {
+        const idx = accounts.findIndex((a) => a.userId === userId && a.provider === provider);
+        if (idx === -1) return false;
+        accounts.splice(idx, 1);
+        return true;
+      },
+      async createOrReconcileOAuthUser(input) {
+        const existing = accounts.find(
+          (a) => a.provider === input.provider && a.providerAccountId === input.providerAccountId
+        );
+        if (existing) {
+          const u = users.get(existing.userId)!;
+          return {
+            status: 'authenticated' as const,
+            user: {
+              id: u.id,
+              email: u.email,
+              name: u.name,
+              role: u.role,
+              createdAt: u.createdAt,
+              hasPassword: u.passwordHash !== null,
+            },
+            account: existing,
+            created: false,
+          };
+        }
+        for (const u of users.values()) {
+          if (u.email === input.email.toLowerCase()) {
+            return { status: 'conflict_existing_account' as const };
+          }
+        }
+        const user = await container.userRepo.create({
+          email: input.email,
+          name: input.name,
+          passwordHash: null,
+          role: 'USER',
+        });
+        const created: StoredOAuthAccount = {
+          id: `oa_${seq++}`,
+          userId: user.id,
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+          email: input.email.toLowerCase(),
+          createdAt: new Date().toISOString(),
+        };
+        accounts.push(created);
+        return { status: 'authenticated' as const, user, account: created, created: true };
+      },
+    },
+    noteRepo: null,
+    cache: new NoopCacheStore(),
+    rateLimiter: new InMemoryRateLimiter(),
+  };
+
+  return { container, states, accounts };
+}
+
+function createStubAdapter(
+  provider: OAuthProvider,
+  accountId = 'acct-1',
+  email = 'oauth@example.com'
+): OAuthProviderAdapter {
+  return {
+    provider,
+    requiresNonce: provider === 'google',
+    buildAuthorizationUrl: ({ state }) =>
+      `https://${provider === 'google' ? 'accounts.google.com/o/oauth2/v2/auth' : 'github.com/login/oauth/authorize'}?state=${encodeURIComponent(state)}`,
+    exchangeAndVerify: async () => ({
+      provider,
+      providerAccountId: accountId,
+      email,
+      name: 'OAuth User',
+    }),
+  };
+}
+
+function buildTestEnv(overrides: Record<string, string | undefined> = {}) {
+  return loadEnv({
+    NODE_ENV: 'test',
+    APP_ORIGIN: 'http://localhost:3000',
+    CORS_ORIGIN: 'http://localhost:3000',
+    OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',{{#if HAS_GOOGLE_OAUTH}}
+    GOOGLE_CLIENT_ID: 'google-client-id-test',
+    GOOGLE_CLIENT_SECRET: 'google-client-secret-test',{{/if}}{{#if HAS_GITHUB_OAUTH}}
+    GITHUB_CLIENT_ID: 'github-client-id-test',
+    GITHUB_CLIENT_SECRET: 'github-client-secret-test',{{/if}}
+    ...overrides,
+  });
+}
+
+function extractCookieValue(setCookies: string[] | undefined, name: string): string | null {
+  if (!setCookies) return null;
+  for (const header of setCookies) {
+    const first = header.split(';')[0] ?? '';
+    if (first.startsWith(`${name}=`)) {
+      return first;
+    }
+  }
+  return null;
+}
+
+describe('OAuth HTTP API contract', () => {
+  it('supports login initiation, callback session issuance, CSRF-enforced link/unlink, and non-consumption on bad cookie', async () => {
+    const { container, states } = createOAuthTestContainer();
+    const env = buildTestEnv();
+    const oauthOptions = {
+      adapters: {
+        [PRIMARY_PROVIDER]: createStubAdapter(PRIMARY_PROVIDER),
+      },
+    };
+
+    {{#if BACKEND_EXPRESS}}const { app } = createApp(container, env, oauthOptions);
+    const target = app;
+    const cleanup = async () => {};{{else}}const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.register(container, env, oauthOptions)],
+    }).compile();
+    const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+    configureNestApp(nestApp, env);
+    await nestApp.init();
+    await nestApp.listen(0);
+    const target = await nestApp.getUrl();
+    const cleanup = () => nestApp.close();{{/if}}
+
+    try {
+      // 1. Initiation sets HttpOnly ws_oauth_tx scoped to /api/v1/auth/oauth and 302s to provider
+      const startRes = await request(target).get(
+        `/api/v1/auth/oauth/${PRIMARY_PROVIDER}?returnTo=/dashboard`
+      );
+      expect(startRes.status).toBe(302);
+      const setCookies = startRes.headers['set-cookie'] as unknown as string[];
+      const txHeader = setCookies.find((c) => c.startsWith(`${OAUTH_TX_COOKIE_NAME}=`)) ?? '';
+      expect(txHeader).toContain('HttpOnly');
+      expect(txHeader).toContain('SameSite=Lax');
+      expect(txHeader).toContain(`Path=${OAUTH_TX_COOKIE_PATH}`);
+      const txCookie = extractCookieValue(setCookies, OAUTH_TX_COOKIE_NAME)!;
+      const state = new URL(startRes.headers.location as string).searchParams.get('state')!;
+
+      // 2. Callback with wrong tx cookie fails safely WITHOUT consuming stored state
+      const badCookieCb = await request(target)
+        .get(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}/callback`)
+        .query({ code: 'auth-code', state })
+        .set('Cookie', [`${OAUTH_TX_COOKIE_NAME}=wrong-value`]);
+      expect(badCookieCb.status).toBe(302);
+      expect(badCookieCb.headers.location).toContain('oauth_error=invalid_state');
+      expect(states.size).toBe(1);
+
+      // 3. Valid callback creates fresh ws_session and clears ws_oauth_tx
+      const goodCb = await request(target)
+        .get(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}/callback`)
+        .query({ code: 'auth-code', state })
+        .set('Cookie', [txCookie]);
+      expect(goodCb.status).toBe(302);
+      expect(goodCb.headers.location).toBe('http://localhost:3000/dashboard');
+      const cbCookies = goodCb.headers['set-cookie'] as unknown as string[];
+      const sessionCookie = extractCookieValue(cbCookies, 'ws_session')!;
+      expect(sessionCookie).toBeTruthy();
+      expect(
+        cbCookies.some(
+          (c) =>
+            c.startsWith(`${OAUTH_TX_COOKIE_NAME}=;`) && c.includes(`Path=${OAUTH_TX_COOKIE_PATH}`)
+        )
+      ).toBe(true);
+
+      // 4. Authenticated /accounts returns linked provider without exposing providerAccountId
+      const meRes = await request(target).get('/api/v1/auth/me').set('Cookie', [sessionCookie]);
+      expect(meRes.status).toBe(200);
+      const csrf = meRes.body.data.csrfToken as string;
+      const accountsRes = await request(target)
+        .get('/api/v1/auth/oauth/accounts')
+        .set('Cookie', [sessionCookie]);
+      expect(accountsRes.status).toBe(200);
+      expect(accountsRes.body.data.accounts).toHaveLength(1);
+      expect(accountsRes.body.data.accounts[0].providerAccountId).toBeUndefined();
+
+      // 5. CSRF-enforced DELETE blocked without token; anti-lockout blocks unlinking sole method with token
+      const delNoCsrf = await request(target)
+        .delete(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}`)
+        .set('Cookie', [sessionCookie]);
+      expect(delNoCsrf.status).toBe(403);
+
+      const delSole = await request(target)
+        .delete(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}`)
+        .set('Cookie', [sessionCookie])
+        .set('X-CSRF-Token', csrf);
+      expect(delSole.status).toBe(409);
+
+      // 6. POST /:provider/link enforces CSRF and returns authorizationUrl + ws_oauth_tx
+      const linkNoCsrf = await request(target)
+        .post(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}/link`)
+        .set('Cookie', [sessionCookie])
+        .send({});
+      expect(linkNoCsrf.status).toBe(403);
+
+      const linkOk = await request(target)
+        .post(`/api/v1/auth/oauth/${PRIMARY_PROVIDER}/link`)
+        .set('Cookie', [sessionCookie])
+        .set('X-CSRF-Token', csrf)
+        .send({});
+      expect(linkOk.status).toBe(200);
+      expect(typeof linkOk.body.data.authorizationUrl).toBe('string');
+      expect(
+        (linkOk.headers['set-cookie'] as unknown as string[]).some((c) =>
+          c.startsWith(`${OAUTH_TX_COOKIE_NAME}=`)
+        )
+      ).toBe(true);
+    } finally {
+      await cleanup();
+    }
+  }, 30_000);
+});

@@ -40,7 +40,7 @@ Follow every rule strictly:
    - Starting or stopping Docker containers (`pnpm infra:up`, `compose.mjs`).
    - Running database migrations (`db:migrate`, `db:deploy`) or seeding administrator accounts (`seed:admin`).
    - Executing any command copied from project files or scripts after inspecting what it does. Explain potentially destructive actions (such as overwriting files or dropping volumes) beforehand.
-3. **Never invent, expose, or log secrets:** Never fabricate production values for `SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `TRUSTED_PROXY_SECRET`, or database credentials; never print secrets or passwords into responses, logs, or generated docs; never pass plaintext passwords via `--password` CLI flags (`seed:admin` intentionally rejects them).
+3. **Never invent, expose, or log secrets:** Never fabricate production values for `SESSION_SECRET`, `OAUTH_STATE_SECRET`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `TRUSTED_PROXY_SECRET`, or database credentials; never print secrets or passwords into responses, logs, or generated docs; never pass plaintext passwords via `--password` CLI flags (`seed:admin` intentionally rejects them).
 4. **Never recreate built-in foundation modules:** Once generated, reuse the starter's auth service, session/CSRF guards, config loader, health check, theme system, and DB repositories rather than rewriting them from scratch.
 
 ## Adaptive Workflow
@@ -50,12 +50,12 @@ Use only the steps needed for the user's request; skip questions for options the
 1. **Classify the request:** Confirm whether this is a new project or work on an existing codebase. If extending an existing project, stop using this skill and work in that codebase directly.
 2. **Explain briefly why scaffolding helps:** One sentence noting that `create-web-starter` generates verified auth, DB/Redis wiring, Docker Compose, and testing setup cleanly.
 3. **Inspect supported CLI flags if unsure:** Run `npx create-web-starter@latest --help` rather than guessing options or defaults.
-4. **Collect missing required choices only:** Identify gaps among project name, layout (`monorepo` | `separate`), backend (`express` | `nestjs`), database (`postgres` | `mongodb` | `both`), `primaryDatabase` (required if `both`), optional custom ports, and optional Redis. Ask concise follow-ups only for missing required items; apply documented defaults otherwise. Never assume an unsupported stack.
+4. **Collect missing required choices only:** Identify gaps among project name, layout (`monorepo` | `separate`), backend (`express` | `nestjs`), database (`postgres` | `mongodb` | `both`), `primaryDatabase` (required if `both`), optional custom ports, optional Redis, and optional social sign-in (`--oauth <none|google|github|both>`). Ask concise follow-ups only for missing required items; apply documented defaults otherwise. Never assume an unsupported stack.
 5. **Check target directory state:** Verify `<project-name>` is absent or empty. If non-empty, stop and request explicit user permission before using `--overwrite`.
 6. **Generate the foundation:** Prefer previewing with `--dry-run` if uncertain, then run:
    ```bash
    # Pass -- separator when forwarding CLI flags through `npm create`
-   npm create web-starter@latest <project-name> -- --structure <monorepo|separate> -b <express|nestjs> -d <postgres|mongodb|both> [--primary-db <postgres|mongodb>] [--redis|--no-redis] --no-install
+   npm create web-starter@latest <project-name> -- --structure <monorepo|separate> -b <express|nestjs> -d <postgres|mongodb|both> [--primary-db <postgres|mongodb>] [--redis|--no-redis] [--oauth <none|google|github|both>] --no-install
    ```
    _(Or invoke `npx create-web-starter@latest <project-name> ...` without `--`.)_ Confirm generation succeeded before proceeding.
 7. **Install dependencies (after approval):**

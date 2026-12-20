@@ -30,8 +30,28 @@ export interface UserDto {
   email: string;
   name: string;
   role: UserRole;
+  createdAt: string;{{#if HAS_OAUTH}}
+  hasPassword?: boolean;{{/if}}
+}{{#if HAS_OAUTH}}
+
+export const OAuthProviderSchema = z.enum(['google', 'github']);
+export type OAuthProvider = z.infer<typeof OAuthProviderSchema>;
+
+export interface OAuthAccountDto {
+  provider: OAuthProvider;
+  email: string;
   createdAt: string;
 }
+
+export interface OAuthAccountsResponseDto {
+  hasPassword: boolean;
+  accounts: OAuthAccountDto[];
+  enabledProviders: OAuthProvider[];
+}
+
+export interface OAuthLinkResponseDto {
+  authorizationUrl: string;
+}{{/if}}
 
 export interface ApiSuccessResponse<T> {
   success: true;

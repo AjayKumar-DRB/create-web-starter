@@ -1,0 +1,121 @@
+export type EnabledOAuthProvider = {{#if HAS_GOOGLE_OAUTH}}'google'{{#if HAS_GITHUB_OAUTH}} | 'github'{{/if}}{{else}}'github'{{/if}};
+
+export interface OAuthRedirectRouteMatch {
+  kind: 'initiate' | 'callback';
+  provider: EnabledOAuthProvider;
+}
+
+const ENABLED_PROVIDERS = new Set<string>([{{#if HAS_GOOGLE_OAUTH}}'google'{{#if HAS_GITHUB_OAUTH}}, 'github'{{/if}}{{else}}'github'{{/if}}]);
+
+/**
+ * Preserves every `Set-Cookie` header individually (critical on OAuth callbacks that
+ * simultaneously issue `ws_session` and clear `ws_oauth_tx`). Fails loudly if the
+ * runtime `Headers` implementation lacks `getSetCookie()`.
+ */
+export function appendSetCookieHeaders(upstreamHeaders: Headers, responseHeaders: Headers): void {
+  const maybeGetSetCookie = (upstreamHeaders as { getSetCookie?: () => string[] }).getSetCookie;
+  if (typeof maybeGetSetCookie !== 'function') {
+    throw new Error(
+      'Runtime Headers.getSetCookie() is required to forward Set-Cookie headers safely'
+    );
+  }
+  const cookies = maybeGetSetCookie.call(upstreamHeaders);
+  for (const cookie of cookies) {
+    responseHeaders.append('set-cookie', cookie);
+  }
+}
+
+/**
+ * Exact route matching ONLY (never prefix checks) for enabled OAuth GET routes.
+ */
+export function matchEnabledOAuthRedirectRoute(
+  method: string,
+  segments: string[]
+): OAuthRedirectRouteMatch | null {
+  if (method.toUpperCase() !== 'GET') {
+    return null;
+  }
+  if (
+    segments.length === 3 &&
+    segments[0] === 'auth' &&
+    segments[1] === 'oauth' &&
+    ENABLED_PROVIDERS.has(segments[2])
+  ) {
+    return {
+      kind: 'initiate',
+      provider: segments[2] as EnabledOAuthProvider,
+    };
+  }
+  if (
+    segments.length === 4 &&
+    segments[0] === 'auth' &&
+    segments[1] === 'oauth' &&
+    ENABLED_PROVIDERS.has(segments[2]) &&
+    segments[3] === 'callback'
+  ) {
+    return {
+      kind: 'callback',
+      provider: segments[2] as EnabledOAuthProvider,
+    };
+  }
+  return null;
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isAllowedOAuthRedirectLocation(
+  route: OAuthRedirectRouteMatch,
+  rawLocation: string,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  if (!rawLocation || hasControlCharacters(rawLocation)) {
+    return false;
+  }
+  let target: URL;
+  try {
+    target = new URL(rawLocation);
+  } catch {
+    return false;
+  }
+
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return false;
+  }
+
+  if (route.kind === 'initiate') {
+    if (env.NODE_ENV === 'test' && env.OAUTH_TEST_PROVIDER_ORIGIN) {
+      try {
+        if (target.origin === new URL(env.OAUTH_TEST_PROVIDER_ORIGIN).origin) {
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+    const providerName: string = route.provider;
+    if (providerName === 'google') {
+      return (
+        target.origin === 'https://accounts.google.com' && target.pathname === '/o/oauth2/v2/auth'
+      );
+    }
+    return target.origin === 'https://github.com' && target.pathname === '/login/oauth/authorize';
+  }
+
+  const appOriginRaw =
+    env.APP_ORIGIN?.trim() || `http://localhost:${env.WEB_PORT?.trim() || '3000'}`;
+  let expectedOrigin: string;
+  try {
+    expectedOrigin = new URL(appOriginRaw).origin;
+  } catch {
+    return false;
+  }
+  return target.origin === expectedOrigin;
+}

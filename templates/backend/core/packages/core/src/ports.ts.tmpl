@@ -1,13 +1,15 @@
 import type {
   CreateNoteInput,
-  NoteDto,
+  NoteDto,{{#if HAS_OAUTH}}
+  OAuthAccountDto,
+  OAuthProvider,{{/if}}
   ThemeConfig,
   UserDto,
   UserRole,
 } from '{{PROJECT_SCOPE}}/validation';
 
 export interface StoredUser extends UserDto {
-  passwordHash: string;
+  passwordHash: {{#if HAS_OAUTH}}string | null{{else}}string{{/if}};
 }
 
 export interface StoredSession {
@@ -25,10 +27,99 @@ export interface UserRepository {
   create(input: {
     email: string;
     name: string;
-    passwordHash: string;
+    passwordHash: {{#if HAS_OAUTH}}string | null{{else}}string{{/if}};
     role: UserRole;
   }): Promise<UserDto>;
+}{{#if HAS_OAUTH}}
+
+export interface StoredOAuthAccount extends OAuthAccountDto {
+  id: string;
+  userId: string;
+  providerAccountId: string;
 }
+
+export interface StoredOAuthState {
+  id: string;
+  stateHash: string;
+  txTokenHash: string;
+  provider: OAuthProvider;
+  sealedCodeVerifier: string;
+  nonceHash: string | null;
+  mode: 'login' | 'link';
+  linkingUserId: string | null;
+  returnTo: string;
+  expiresAt: Date;
+}
+
+export interface OAuthStateRepository {
+  create(input: {
+    stateHash: string;
+    txTokenHash: string;
+    provider: OAuthProvider;
+    sealedCodeVerifier: string;
+    nonceHash: string | null;
+    mode: 'login' | 'link';
+    linkingUserId: string | null;
+    returnTo: string;
+    expiresAt: Date;
+  }): Promise<StoredOAuthState>;
+  /**
+   * Non-consuming lookup used exclusively to verify the transaction cookie
+   * in constant time before invoking atomic `consumeValid`.
+   */
+  findPendingByStateHash(input: {
+    stateHash: string;
+    provider: OAuthProvider;
+  }): Promise<Pick<StoredOAuthState, 'txTokenHash' | 'expiresAt'> | null>;
+  /**
+   * Atomically deletes and returns a matching unexpired transaction state.
+   */
+  consumeValid(input: {
+    stateHash: string;
+    provider: OAuthProvider;
+    txTokenHash: string;
+    now: Date;
+  }): Promise<StoredOAuthState | null>;
+  deleteExpired(before: Date): Promise<number>;
+}
+
+export type CreateOrReconcileOAuthUserResult =
+  | { status: 'authenticated'; user: UserDto; account: StoredOAuthAccount; created: boolean }
+  | { status: 'conflict_existing_account' }
+  | { status: 'conflict_provider_linked' };
+
+export interface OAuthAccountRepository {
+  findByProviderAccount(
+    provider: OAuthProvider,
+    providerAccountId: string
+  ): Promise<{ account: StoredOAuthAccount; user: UserDto } | null>;
+  listByUserId(userId: string): Promise<OAuthAccountDto[]>;
+  countByUserId(userId: string): Promise<number>;
+  clearStalePendingOAuth(input: {
+    userId: string;
+    provider: OAuthProvider;
+    providerAccountId: string;
+    now: Date;
+  }): Promise<void>;
+  createForExistingUser(input: {
+    userId: string;
+    provider: OAuthProvider;
+    providerAccountId: string;
+    email: string;
+  }): Promise<
+    | { status: 'linked'; account: StoredOAuthAccount }
+    | { status: 'conflict_provider_linked' }
+    | { status: 'conflict_already_linked_same_provider' }
+  >;
+  deleteByUserAndProvider(userId: string, provider: OAuthProvider): Promise<boolean>;
+  createOrReconcileOAuthUser(input: {
+    provider: OAuthProvider;
+    providerAccountId: string;
+    email: string;
+    name: string;
+    now: Date;
+  }): Promise<CreateOrReconcileOAuthUserResult>;
+}{{/if}}
 
 export interface SessionRepository {
   create(input: {

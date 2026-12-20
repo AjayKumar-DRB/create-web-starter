@@ -58,7 +58,17 @@ export function AppShellClient({ children }: { children: ReactNode }) {
                 }
               >
                 Appearance
-              </Link>
+              </Link>{{#if HAS_OAUTH}}
+              <Link
+                href="/settings/security"
+                className={
+                  pathname === '/settings/security'
+                    ? 'font-medium text-primary'
+                    : 'opacity-70 hover:opacity-100'
+                }
+              >
+                Security
+              </Link>{{/if}}
             </nav>
           </div>
 

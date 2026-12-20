@@ -2,11 +2,25 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
-import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
+import { {{#if HAS_OAUTH}}useState, useSyncExternalStore{{else}}useState{{/if}}, type FormEvent } from 'react';
+import type { UserDto } from '{{PROJECT_SCOPE}}/validation';{{#if HAS_OAUTH}}
+import { OAuthButtons } from '@/components/auth/oauth-buttons';{{/if}}
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { useAuth } from '@/providers/auth-provider';
-import { ApiClientError, apiRequest } from '@/services/api-client';
+import { ApiClientError, apiRequest } from '@/services/api-client';{{#if HAS_OAUTH}}
+
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  oauth_cancelled: 'Sign-in was cancelled.',
+  oauth_failed: 'Could not verify your sign-in with the provider. Please try again.',
+  invalid_state: 'Your sign-in session expired or did not match this browser. Please try again.',
+  unverified_email: 'Your provider account must have a verified primary email address.',
+  provider_unavailable: 'The sign-in provider is temporarily unavailable.',
+  account_exists:
+    'An account with this email already exists. Sign in with your password, then link this provider in Security settings.',
+  provider_already_linked: 'That external account is already linked to another user.',
+};
+
+const noopSubscribe = () => () => {};{{/if}}
 
 export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const router = useRouter();
@@ -15,7 +29,17 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);{{#if HAS_OAUTH}}
+  const queryOAuthError = useSyncExternalStore(
+    noopSubscribe,
+    () => new URLSearchParams(window.location.search).get('oauth_error'),
+    () => null
+  );
+  const visibleError =
+    error ??
+    (queryOAuthError
+      ? (OAUTH_ERROR_MESSAGES[queryOAuthError] ?? 'Unable to complete social sign-in.')
+      : null);{{/if}}
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -105,19 +129,21 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
             />
           </div>
 
-          {error && (
+          {{{#if HAS_OAUTH}}visibleError{{else}}error{{/if}} && (
             <div
               role="alert"
               className="rounded-md border border-error/40 bg-error/10 px-3 py-2 text-sm text-error"
             >
-              {error}
+              {{#if HAS_OAUTH}}{visibleError}{{else}}{error}{{/if}}
             </div>
           )}
 
           <Button type="submit" disabled={submitting} className="w-full">
             {submitting ? 'Please wait...' : mode === 'login' ? 'Sign in' : 'Create account'}
           </Button>
-        </form>
+        </form>{{#if HAS_OAUTH}}
+
+        <OAuthButtons returnTo="/dashboard" />{{/if}}
 
         <div className="border-t border-border pt-4 text-center text-sm opacity-80">
           {mode === 'login' ? (

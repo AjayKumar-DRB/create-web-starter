@@ -1309,6 +1309,397 @@ test('NestJS+Mongo full auth, dashboard, theme SSR zero-flash, logout E2E', asyn
       stopProcessTree(sepApiProc.child);
     }
 
+    console.log('\n[Phase 3.8] Live OAuth Verification (PostgreSQL 17 + Standalone MongoDB 8)...');
+
+    // 6A. Express + PostgreSQL + Google/GitHub OAuth (migrations, concurrent atomic consume, link/unlink)
+    const oauthPgDir = path.join(workRoot, 'oauth-pg-it');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'oauth-pg-it',
+        frontend: 'nextjs',
+        backend: 'express',
+        database: 'postgres',
+        redis: false,
+        oauth: ['google', 'github'],
+        overwrite: true,
+      }),
+      templatesRoot,
+      targetDir: oauthPgDir,
+    });
+    await runPnpmCiInstall(oauthPgDir);
+    await runCmdAsync('pnpm', ['build'], oauthPgDir);
+    await runCmdAsync('vp', ['check'], oauthPgDir);
+    await runCmdAsync('pnpm', ['test'], oauthPgDir);
+
+    execSyncChecked('docker', [
+      'exec',
+      'cws-it-pg',
+      'psql',
+      '-U',
+      'postgres',
+      '-d',
+      'postgres',
+      '-c',
+      'CREATE DATABASE cws_oauth_test;',
+    ]);
+    const oauthPgUrl = `postgresql://postgres:postgres@127.0.0.1:${PG_PORT}/cws_oauth_test?schema=public`;
+    const oauthPgMigDir = path.join(oauthPgDir, 'packages/database/prisma/migrations/0001_init');
+    await fs.mkdir(oauthPgMigDir, { recursive: true });
+    await runCmdAsync(
+      'pnpm',
+      [
+        '--filter',
+        '@oauth-pg-it/database',
+        'exec',
+        'prisma',
+        'migrate',
+        'diff',
+        '--from-empty',
+        '--to-schema',
+        'prisma/schema.prisma',
+        '--script',
+        '--output',
+        'prisma/migrations/0001_init/migration.sql',
+      ],
+      oauthPgDir,
+      { POSTGRES_URL: oauthPgUrl }
+    );
+    await runCmdAsync('pnpm', ['--filter', '@oauth-pg-it/database', 'db:deploy'], oauthPgDir, {
+      POSTGRES_URL: oauthPgUrl,
+    });
+
+    await fs.writeFile(
+      path.join(oauthPgDir, 'apps/api/oauth-live-check.ts'),
+      `import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { loadEnv } from '@oauth-pg-it/config';
+import { connectAllServices, disconnectAllServices, getPrismaClient } from '@oauth-pg-it/database';
+import { createRuntimeContainer } from '@oauth-pg-it/core';
+import { createApp } from './src/app.js';
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'it-key-1', alg: 'RS256', use: 'sig' };
+
+function signRs256Jwt(payload: Record<string, unknown>): string {
+  const b64 = (obj: Record<string, unknown>) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const header = { alg: 'RS256', typ: 'JWT', kid: 'it-key-1' };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const signingInput = \`\${b64(header)}.\${b64({ iat: nowSec, exp: nowSec + 600, iss: 'http://127.0.0.1/google', ...payload })}\`;
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(signingInput), privateKey).toString('base64url');
+  return \`\${signingInput}.\${sig}\`;
+}
+
+let lastNonce = '';
+const mockServer = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (url.pathname === '/jwks') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ keys: [jwk] }));
+    return;
+  }
+  if (url.pathname === '/google/token') {
+    const idToken = signRs256Jwt({
+      aud: 'g-client-id',
+      sub: 'g-sub-live-1',
+      email: 'oauth-live@example.com',
+      email_verified: true,
+      nonce: lastNonce,
+      name: 'Live OAuth User',
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id_token: idToken }));
+    return;
+  }
+  if (url.pathname === '/github/token') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ access_token: 'gho_live_tok' }));
+    return;
+  }
+  if (url.pathname === '/github/user') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 424242, login: 'live-octo', name: 'Live Octo' }));
+    return;
+  }
+  if (url.pathname === '/github/emails') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify([{ email: 'oauth-live@example.com', primary: true, verified: true }]));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+await new Promise<void>((r) => mockServer.listen(0, '127.0.0.1', () => r()));
+const addr = mockServer.address();
+assert.ok(addr && typeof addr === 'object');
+const mockBase = 'http://127.0.0.1:' + addr.port;
+
+const env = loadEnv({
+  NODE_ENV: 'test',
+  APP_ORIGIN: 'http://127.0.0.1:3107',
+  CORS_ORIGIN: 'http://127.0.0.1:3107',
+  POSTGRES_URL: process.env.POSTGRES_URL,
+  OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',
+  GOOGLE_CLIENT_ID: 'g-client-id',
+  GOOGLE_CLIENT_SECRET: 'g-client-secret',
+  GITHUB_CLIENT_ID: 'gh-client-id',
+  GITHUB_CLIENT_SECRET: 'gh-client-secret',
+});
+
+await connectAllServices();
+const container = createRuntimeContainer();
+const { app } = createApp(container, env, {
+  googleConfigOverrides: {
+    authorizationEndpoint: mockBase + '/google/auth',
+    tokenEndpoint: mockBase + '/google/token',
+    jwksUri: mockBase + '/jwks',
+    issuers: ['http://127.0.0.1/google'],
+  },
+  githubConfigOverrides: {
+    authorizationEndpoint: mockBase + '/github/auth',
+    tokenEndpoint: mockBase + '/github/token',
+    userEndpoint: mockBase + '/github/user',
+    emailsEndpoint: mockBase + '/github/emails',
+  },
+});
+const apiServer = await new Promise<http.Server>((resolve) => {
+  const s = app.listen(0, '127.0.0.1', () => resolve(s));
+});
+const apiAddr = apiServer.address();
+assert.ok(apiAddr && typeof apiAddr === 'object');
+const apiBase = 'http://127.0.0.1:' + apiAddr.port;
+
+try {
+  // 1. Start Google login
+  const initRes = await fetch(apiBase + '/api/v1/auth/oauth/google?returnTo=/dashboard', { redirect: 'manual' });
+  assert.equal(initRes.status, 302);
+  const authUrl = new URL(initRes.headers.get('location')!);
+  const state = authUrl.searchParams.get('state')!;
+  lastNonce = authUrl.searchParams.get('nonce')!;
+  const txCookie = initRes.headers.getSetCookie().find((c) => c.startsWith('ws_oauth_tx='))!.split(';')[0]!;
+
+  // 2. Bad cookie does NOT consume DB OAuthState row
+  const badCb = await fetch(apiBase + '/api/v1/auth/oauth/google/callback?code=c1&state=' + encodeURIComponent(state), {
+    redirect: 'manual',
+    headers: { Cookie: 'ws_oauth_tx=wrong' },
+  });
+  assert.equal(badCb.status, 302);
+  assert.ok(badCb.headers.get('location')!.includes('oauth_error=invalid_state'));
+  assert.equal(await getPrismaClient().oAuthState.count(), 1);
+
+  // 3. Concurrent valid callbacks -> exactly ONE consumes state and succeeds
+  const [cb1, cb2] = await Promise.all([
+    fetch(apiBase + '/api/v1/auth/oauth/google/callback?code=c1&state=' + encodeURIComponent(state), {
+      redirect: 'manual',
+      headers: { Cookie: txCookie },
+    }),
+    fetch(apiBase + '/api/v1/auth/oauth/google/callback?code=c1&state=' + encodeURIComponent(state), {
+      redirect: 'manual',
+      headers: { Cookie: txCookie },
+    }),
+  ]);
+  const winner = cb1.headers.get('location')!.endsWith('/dashboard') ? cb1 : cb2;
+  const loser = winner === cb1 ? cb2 : cb1;
+  assert.ok(winner.headers.get('location')!.endsWith('/dashboard'));
+  assert.ok(loser.headers.get('location')!.includes('oauth_error=invalid_state'));
+  const sessionCookie = winner.headers.getSetCookie().find((c) => c.startsWith('ws_session='))!.split(';')[0]!;
+
+  // 4. CSRF-enforced link GitHub -> unlink Google (2 -> 1 allowed) -> unlink GitHub (1 -> 0 blocked 409)
+  const me = await (await fetch(apiBase + '/api/v1/auth/me', { headers: { Cookie: sessionCookie } })).json() as { data: { csrfToken: string } };
+  const csrf = me.data.csrfToken;
+  const linkInit = await fetch(apiBase + '/api/v1/auth/oauth/github/link', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: sessionCookie, 'X-CSRF-Token': csrf },
+    body: JSON.stringify({ returnTo: '/settings/security' }),
+  });
+  assert.equal(linkInit.status, 200);
+  const linkData = await linkInit.json() as { data: { authorizationUrl: string } };
+  const ghState = new URL(linkData.data.authorizationUrl).searchParams.get('state')!;
+  const ghTx = linkInit.headers.getSetCookie().find((c) => c.startsWith('ws_oauth_tx='))!.split(';')[0]!;
+  const ghCb = await fetch(apiBase + '/api/v1/auth/oauth/github/callback?code=g1&state=' + encodeURIComponent(ghState), {
+    redirect: 'manual',
+    headers: { Cookie: sessionCookie + '; ' + ghTx },
+  });
+  assert.ok(ghCb.headers.get('location')!.includes('oauth_linked=github'));
+
+  const delGoogle = await fetch(apiBase + '/api/v1/auth/oauth/google', {
+    method: 'DELETE',
+    headers: { Cookie: sessionCookie, 'X-CSRF-Token': csrf },
+  });
+  assert.equal(delGoogle.status, 200);
+  const delLast = await fetch(apiBase + '/api/v1/auth/oauth/github', {
+    method: 'DELETE',
+    headers: { Cookie: sessionCookie, 'X-CSRF-Token': csrf },
+  });
+  assert.equal(delLast.status, 409);
+  console.log('PASS [Live PostgreSQL 17 OAuth atomic consume, JWKS, link/unlink]');
+} finally {
+  apiServer.close();
+  mockServer.close();
+  await disconnectAllServices();
+}
+`
+    );
+    await runCmdAsync(
+      'pnpm',
+      ['--filter', '@oauth-pg-it/api', 'exec', 'tsx', 'oauth-live-check.ts'],
+      oauthPgDir,
+      {
+        POSTGRES_URL: oauthPgUrl,
+        NODE_ENV: 'test',
+        OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',
+        GOOGLE_CLIENT_ID: 'g-client-id',
+        GOOGLE_CLIENT_SECRET: 'g-client-secret',
+        GITHUB_CLIENT_ID: 'gh-client-id',
+        GITHUB_CLIENT_SECRET: 'gh-client-secret',
+      }
+    );
+
+    // 6B. NestJS + MongoDB standalone + Google/GitHub OAuth
+    const oauthMongoDir = path.join(workRoot, 'oauth-mongo-it');
+    await generateProject({
+      config: resolveGeneratorConfig({
+        projectName: 'oauth-mongo-it',
+        frontend: 'nextjs',
+        backend: 'nestjs',
+        database: 'mongodb',
+        redis: false,
+        oauth: ['google', 'github'],
+        overwrite: true,
+      }),
+      templatesRoot,
+      targetDir: oauthMongoDir,
+    });
+    await runPnpmCiInstall(oauthMongoDir);
+    await runCmdAsync('pnpm', ['build'], oauthMongoDir);
+    await runCmdAsync('vp', ['check'], oauthMongoDir);
+    await runCmdAsync('pnpm', ['test'], oauthMongoDir);
+
+    const oauthMongoUrl = `mongodb://127.0.0.1:${MONGO_PORT}/cws_oauth_mongo`;
+    await fs.writeFile(
+      path.join(oauthMongoDir, 'apps/api/oauth-live-check.ts'),
+      `import assert from 'node:assert/strict';
+import http from 'node:http';
+import 'reflect-metadata';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { loadEnv } from '@oauth-mongo-it/config';
+import { connectAllServices, disconnectAllServices } from '@oauth-mongo-it/database';
+import { OAuthStateModel, UserModel } from '../../packages/database/src/mongodb/models.js';
+import { createRuntimeContainer } from '@oauth-mongo-it/core';
+import { AppModule } from './src/app.module.js';
+import { configureNestApp } from './src/configure-app.js';
+
+const mockServer = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  if (url.pathname === '/github/token') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ access_token: 'gho_mongo_tok' }));
+    return;
+  }
+  if (url.pathname === '/github/user') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 919191, login: 'mongo-octo', name: 'Mongo Octo' }));
+    return;
+  }
+  if (url.pathname === '/github/emails') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify([{ email: 'mongo-oauth@example.com', primary: true, verified: true }]));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+await new Promise<void>((r) => mockServer.listen(0, '127.0.0.1', () => r()));
+const addr = mockServer.address();
+assert.ok(addr && typeof addr === 'object');
+const mockBase = 'http://127.0.0.1:' + addr.port;
+
+const env = loadEnv({
+  NODE_ENV: 'test',
+  APP_ORIGIN: 'http://127.0.0.1:3108',
+  CORS_ORIGIN: 'http://127.0.0.1:3108',
+  MONGODB_URI: process.env.MONGODB_URI,
+  OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',
+  GOOGLE_CLIENT_ID: 'g-client-id',
+  GOOGLE_CLIENT_SECRET: 'g-client-secret',
+  GITHUB_CLIENT_ID: 'gh-client-id',
+  GITHUB_CLIENT_SECRET: 'gh-client-secret',
+});
+
+await connectAllServices();
+const container = createRuntimeContainer();
+const moduleRef = await Test.createTestingModule({
+  imports: [AppModule.register(container, env, {
+    githubConfigOverrides: {
+      authorizationEndpoint: mockBase + '/github/auth',
+      tokenEndpoint: mockBase + '/github/token',
+      userEndpoint: mockBase + '/github/user',
+      emailsEndpoint: mockBase + '/github/emails',
+    },
+  })],
+}).compile();
+const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
+configureNestApp(nestApp, env);
+await nestApp.init();
+await nestApp.listen(0);
+const apiBase = await nestApp.getUrl();
+
+try {
+  const initRes = await fetch(apiBase + '/api/v1/auth/oauth/github?returnTo=/dashboard', { redirect: 'manual' });
+  assert.equal(initRes.status, 302);
+  const state = new URL(initRes.headers.get('location')!).searchParams.get('state')!;
+  const txCookie = initRes.headers.getSetCookie().find((c) => c.startsWith('ws_oauth_tx='))!.split(';')[0]!;
+
+  const badCb = await fetch(apiBase + '/api/v1/auth/oauth/github/callback?code=c1&state=' + encodeURIComponent(state), {
+    redirect: 'manual',
+    headers: { Cookie: 'ws_oauth_tx=wrong' },
+  });
+  assert.ok(badCb.headers.get('location')!.includes('oauth_error=invalid_state'));
+  assert.equal(await OAuthStateModel.countDocuments({}), 1);
+
+  const [cb1, cb2] = await Promise.all([
+    fetch(apiBase + '/api/v1/auth/oauth/github/callback?code=c1&state=' + encodeURIComponent(state), {
+      redirect: 'manual',
+      headers: { Cookie: txCookie },
+    }),
+    fetch(apiBase + '/api/v1/auth/oauth/github/callback?code=c1&state=' + encodeURIComponent(state), {
+      redirect: 'manual',
+      headers: { Cookie: txCookie },
+    }),
+  ]);
+  const winner = cb1.headers.get('location')!.endsWith('/dashboard') ? cb1 : cb2;
+  const loser = winner === cb1 ? cb2 : cb1;
+  assert.ok(winner.headers.get('location')!.endsWith('/dashboard'));
+  assert.ok(loser.headers.get('location')!.includes('oauth_error=invalid_state'));
+
+  const createdUser = await UserModel.findOne({ email: 'mongo-oauth@example.com' }).exec();
+  assert.ok(createdUser);
+  assert.equal(createdUser.pendingOAuth, undefined);
+  console.log('PASS [Live Standalone MongoDB 8 NestJS OAuth atomic consume & owner-safe pendingOAuth cleanup]');
+} finally {
+  await nestApp.close();
+  mockServer.close();
+  await disconnectAllServices();
+}
+`
+    );
+    await runCmdAsync(
+      'pnpm',
+      ['--filter', '@oauth-mongo-it/api', 'exec', 'tsx', 'oauth-live-check.ts'],
+      oauthMongoDir,
+      {
+        MONGODB_URI: oauthMongoUrl,
+        NODE_ENV: 'test',
+        OAUTH_STATE_SECRET: '0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210',
+        GOOGLE_CLIENT_ID: 'g-client-id',
+        GOOGLE_CLIENT_SECRET: 'g-client-secret',
+        GITHUB_CLIENT_ID: 'gh-client-id',
+        GITHUB_CLIENT_SECRET: 'gh-client-secret',
+      }
+    );
+
     console.log('\nALL LIVE DOCKER, PLAYWRIGHT, PRODUCTION, & TARBALL VERIFICATION SUITES PASSED!');
   } finally {
     await cleanupContainers();

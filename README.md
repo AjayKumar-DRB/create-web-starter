@@ -73,19 +73,21 @@ Then configure `.env`, start Docker containers (`pnpm infra:up`), run PostgreSQL
 - **Optional Redis (`ioredis`):** Non-blocking startup caching and auth rate limiting, with bounded development fallback and fail-closed production auth throttling.
 - **Monorepo or Separate Folders:** Choose a unified pnpm workspace or completely independent `frontend/` and `backend/` projects with concrete dependency versions and per-app lockfiles.
 - **Authentication, RBAC & Live Theme Editor:** Prebuilt `/login`, `/register`, `/dashboard`, and `/settings/appearance` (read-only preview for `USER`; server-enforced `ADMIN`-only persistence, with automatic `#000000`/`#ffffff` foreground contrast selection on themed accent/status fills).
+- **Optional Google & GitHub OAuth / OIDC (`--oauth`):** Opt-in social sign-in using `jose`, `tldts`, `S256` PKCE, HKDF + AES-256-GCM sealed verifiers (`OAUTH_STATE_SECRET`), cookie-bound atomic state consumption (`ws_oauth_tx`), explicit account linking (`/settings/security`), and zero OAuth dependencies/files when omitted (`--oauth none`).
 - **Local Docker Infrastructure:** Parameterized `127.0.0.1`-bound PostgreSQL, MongoDB, and Redis containers orchestrated from any working directory via `infrastructure/compose.mjs`.
 - **Unified Tooling & Testing:** Node `22`/`24`/`26` compatible setup with `pnpm`, **Vite+** (`Oxfmt`, `Oxlint`, typecheck, `Vitest`), Supertest API contract tests, React Testing Library, and Playwright E2E tests.
 
 ## Supported Configuration Matrix
 
-| Dimension      | Supported Options                | Notes                                                    |
-| -------------- | -------------------------------- | -------------------------------------------------------- |
-| **Structure**  | `monorepo` (default), `separate` | `pnpm` workspace vs independent `frontend/` + `backend/` |
-| **Frontend**   | `nextjs`                         | Next.js 16, React 19, Tailwind CSS v4                    |
-| **Backend**    | `express`, `nestjs`              | Mutually exclusive adapters over shared core logic       |
-| **Database**   | `postgres`, `mongodb`, `both`    | Prisma 7 for PostgreSQL; Mongoose 9 for MongoDB          |
-| **Primary DB** | `postgres`, `mongodb`            | Required when `database=both`; default matches single DB |
-| **Redis**      | `--redis`, `--no-redis`          | Optional caching + sliding-window auth rate limiting     |
+| Dimension      | Supported Options                  | Notes                                                         |
+| -------------- | ---------------------------------- | ------------------------------------------------------------- |
+| **Structure**  | `monorepo` (default), `separate`   | `pnpm` workspace vs independent `frontend/` + `backend/`      |
+| **Frontend**   | `nextjs`                           | Next.js 16, React 19, Tailwind CSS v4                         |
+| **Backend**    | `express`, `nestjs`                | Mutually exclusive adapters over shared core logic            |
+| **Database**   | `postgres`, `mongodb`, `both`      | Prisma 7 for PostgreSQL; Mongoose 9 for MongoDB               |
+| **Primary DB** | `postgres`, `mongodb`              | Required when `database=both`; default matches single DB      |
+| **Redis**      | `--redis`, `--no-redis`            | Optional caching + sliding-window auth rate limiting          |
+| **OAuth**      | `none`, `google`, `github`, `both` | Opt-in Google OIDC / GitHub OAuth (`--oauth`, default `none`) |
 
 **Dual-Database Ownership (`--database both`):** `primaryDatabase` strictly owns core `Auth`, `Users`, `Sessions`, and `Theme` storage. The other database is exposed independently for secondary modules (demonstrated by `/api/v1/notes`) with no cross-database foreign keys, joins, synchronization, or distributed transactions—keeping primary auth operational (`200`) if the secondary database is down (`503`).
 
@@ -138,7 +140,8 @@ my-app/
 
 ## Authentication and Security
 
-- **Opaque Database-Backed Sessions (Not JWTs):** Passwords hash with `@node-rs/argon2` (`Argon2id`), with lazy dummy verification for unknown emails. Login and registration issue 256-bit base64url session tokens stored only as `SHA-256` hashes in PostgreSQL or MongoDB and delivered via `ws_session` (`HttpOnly` cookie, `SameSite=Lax` in `same-origin` mode or `SameSite=None; Secure` in `cross-origin`).
+- **Opaque Database-Backed Sessions (Not JWTs):** Passwords hash with `@node-rs/argon2` (`Argon2id`), with lazy dummy verification for unknown emails (and passwordless OAuth accounts). Login and registration issue 256-bit base64url session tokens stored only as `SHA-256` hashes in PostgreSQL or MongoDB and delivered via `ws_session` (`HttpOnly` cookie; `SameSite=Lax` in `same-origin` mode and in same-site cross-origin OAuth deployments).
+- **Optional Social Sign-In Security (`--oauth`):** Supports same-origin and PSL-validated same-site cross-origin deployments only (genuinely cross-site OAuth configs are rejected). PKCE `code_verifier` values are sealed with AES-256-GCM via HKDF-SHA-256 over a dedicated 64-hex `OAUTH_STATE_SECRET`; `state`, `nonce`, and `ws_oauth_tx` are stored only as `SHA-256` hashes and bound atomically before single-use consumption. Google ID tokens verify `RS256` JWKS (`redirect: 'error'`), `iss`, `exp`, `aud`/`GOOGLE_ALLOWED_AUDIENCES`, `azp`, `nonce`, `sub`, and `email_verified`; GitHub uses `S256` PKCE, immutable numeric `id`, and primary verified email. Automatic email linking is disabled—users link/unlink explicitly under `/settings/security` with anti-lockout protection.
 - **Database-Authoritative RBAC:** Every authenticated request verifies session validity, expiration, user existence, and `ADMIN`/`USER` role directly against the primary database (Redis never caches session validity). Theme persistence (`PATCH /api/v1/theme`, `POST /api/v1/theme/reset`) is server-enforced `ADMIN`-only, while `USER` accounts can open `/settings/appearance` in read-only preview mode.
 - **Origin, Fetch Metadata & CSRF Tokens:** Separate from session cookies, login/register/`/auth/me` return a 256-bit hex `csrfToken` held in React memory and sent via `X-CSRF-Token`. State-changing requests enforce `Origin` (or `Referer`) matching `CORS_ORIGIN`/`APP_ORIGIN` plus `Sec-Fetch-Site` checks (`same-origin` required in `same-origin` mode; `cross-site` blocked without a trusted `Origin` in `cross-origin` mode), and every authenticated state-changing request (including active-session logout) enforces constant-time `X-CSRF-Token` validation.
 - **Rate Limiting & Proxy Boundaries:** Rate-limit keys use domain-separated `HMAC-SHA-256` (`RATE_LIMIT_HMAC_SECRET` or `SESSION_SECRET`). By default (`TRUST_PROXY=false`, `TRUST_PROXY_EDGE_HEADERS=false`), `/api/v1/[...path]` rejects traversal (`400`) and strips `X-Forwarded-*` headers, falling back to account-scoped HMAC throttles rather than unreliable `127.0.0.1` IP buckets; per-IP throttling requires a trusted edge proxy setting client IP headers with matching `TRUST_PROXY` hops and optional `TRUSTED_PROXY_SECRET`.
@@ -192,6 +195,7 @@ create-web-starter [OPTIONS] [PROJECTNAME]
 | `--mongodb-port <port>`      | MongoDB host port (`1..65535`)                            | `27017`    |
 | `--redis` / `--no-redis`     | Enable or disable Redis                                   | Prompted   |
 | `--redis-port <port>`        | Redis host port (`1..65535`)                              | `6379`     |
+| `--oauth <providers>`        | Social sign-in (`none` \| `google` \| `github` \| `both`) | `none`     |
 | `--install` / `--no-install` | Run `pnpm install` after generation                       | Prompted   |
 | `--overwrite`                | Overwrite existing non-empty directory                    | `false`    |
 | `--dry-run`                  | Preview files to generate without writing to disk         | `false`    |

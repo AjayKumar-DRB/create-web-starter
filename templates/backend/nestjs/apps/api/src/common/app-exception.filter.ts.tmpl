@@ -1,6 +1,6 @@
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { toAppError } from '{{PROJECT_SCOPE}}/core';
+import { {{#if HAS_OAUTH}}sanitizeErrorForLog, sanitizeUrlForLog, {{/if}}toAppError } from '{{PROJECT_SCOPE}}/core';
 
 @Catch()
 export class AppExceptionFilter implements ExceptionFilter {
@@ -43,7 +43,10 @@ export class AppExceptionFilter implements ExceptionFilter {
       return;
     }
 
-    console.error('[NestJS API Error]', exception);
+    {{#if HAS_OAUTH}}console.error('[NestJS API Error]', {
+      path: sanitizeUrlForLog(req.originalUrl ?? req.url),
+      error: sanitizeErrorForLog(exception),
+    });{{else}}console.error('[NestJS API Error]', exception);{{/if}}
     res.status(500).json({
       success: false,
       message: 'Internal server error',
