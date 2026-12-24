@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { generateProject } from '@web-starter/generator-core';
 import {
+  type AiProvider,
+  type AiRuntime,
   type BackendFramework,
   type DatabaseOption,
   type OAuthProvider,
@@ -20,6 +22,11 @@ interface MatrixCase {
   primaryDatabase?: PrimaryDatabase;
   redis: boolean;
   oauth?: OAuthProvider[];
+  ai?: boolean;
+  aiRuntime?: AiRuntime;
+  aiProviders?: AiProvider[];
+  aiDefaultProvider?: AiProvider;
+  aiVectorDatabase?: PrimaryDatabase;
 }
 
 const DB_CASES: Array<{
@@ -107,6 +114,101 @@ const MATRIX: MatrixCase[] = (() => {
       primaryDatabase: 'mongodb',
       redis: true,
       oauth: ['github'],
+    },
+    // Pairwise AI Foundation matrix (preserving 32 base + 6 OAuth untouched)
+    {
+      id: 'ai01-m-exp-pg-ts',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'postgres',
+      redis: false,
+      ai: true,
+      aiRuntime: 'typescript',
+      aiProviders: ['openai'],
+    },
+    {
+      id: 'ai02-m-nest-mongo-py-r',
+      structure: 'monorepo',
+      backend: 'nestjs',
+      database: 'mongodb',
+      redis: true,
+      ai: true,
+      aiRuntime: 'python',
+      aiProviders: ['openai', 'anthropic'],
+      aiDefaultProvider: 'anthropic',
+    },
+    {
+      id: 'ai03-m-exp-both-pg-ts-oa',
+      structure: 'monorepo',
+      backend: 'express',
+      database: 'both',
+      primaryDatabase: 'postgres',
+      redis: true,
+      oauth: ['google', 'github'],
+      ai: true,
+      aiRuntime: 'typescript',
+      aiProviders: ['openai', 'google-gemini'],
+      aiDefaultProvider: 'openai',
+      aiVectorDatabase: 'mongodb',
+    },
+    {
+      id: 'ai04-m-nest-both-m-py',
+      structure: 'monorepo',
+      backend: 'nestjs',
+      database: 'both',
+      primaryDatabase: 'mongodb',
+      redis: false,
+      ai: true,
+      aiRuntime: 'python',
+      aiProviders: ['google-gemini'],
+      aiVectorDatabase: 'postgres',
+    },
+    {
+      id: 'ai05-s-exp-pg-ts',
+      structure: 'separate',
+      backend: 'express',
+      database: 'postgres',
+      redis: false,
+      ai: true,
+      aiRuntime: 'typescript',
+      aiProviders: ['openai', 'anthropic'],
+      aiDefaultProvider: 'openai',
+    },
+    {
+      id: 'ai06-s-nest-mongo-py-r',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'mongodb',
+      redis: true,
+      oauth: ['google', 'github'],
+      ai: true,
+      aiRuntime: 'python',
+      aiProviders: ['anthropic'],
+    },
+    {
+      id: 'ai07-s-exp-both-m-py',
+      structure: 'separate',
+      backend: 'express',
+      database: 'both',
+      primaryDatabase: 'mongodb',
+      redis: false,
+      ai: true,
+      aiRuntime: 'python',
+      aiProviders: ['openai', 'google-gemini'],
+      aiDefaultProvider: 'google-gemini',
+      aiVectorDatabase: 'postgres',
+    },
+    {
+      id: 'ai08-s-nest-both-pg-ts-r',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'both',
+      primaryDatabase: 'postgres',
+      redis: true,
+      ai: true,
+      aiRuntime: 'typescript',
+      aiProviders: ['openai'],
+      aiVectorDatabase: 'postgres',
     }
   );
   return cases;
@@ -246,8 +348,14 @@ async function assertExclusions(
     if (!rootPkg.includes('"packageManager": "pnpm@11.29.1"')) {
       throw new Error(`${item.id}: root package.json missing pnpm@11.29.1 pin`);
     }
-    if (!rootPkg.includes('^22.21.0 || ^24.10.0 || ^26.0.0')) {
-      throw new Error(`${item.id}: root package.json missing updated Node engines`);
+    const expectedNodeEngine =
+      item.ai && item.aiRuntime === 'typescript'
+        ? '^24.15.0 || ^26.8.1'
+        : '^22.21.0 || ^24.10.0 || ^26.0.0';
+    if (!rootPkg.includes(expectedNodeEngine)) {
+      throw new Error(
+        `${item.id}: root package.json missing expected Node engines (${expectedNodeEngine})`
+      );
     }
     if (corePkg.includes('@clack/prompts') || webPkg.includes('@clack/prompts')) {
       throw new Error(`${item.id}: @clack/prompts leaked into core or web package`);
@@ -402,11 +510,38 @@ async function assertExclusions(
   if (!item.redis) {
     if (
       dbDepsText.includes('ioredis') ||
-      backendEnvExample.includes('REDIS_URL') ||
-      docker.includes('redis:')
+      /^REDIS_URL=/m.test(backendEnvExample) ||
+      /^\s+redis:/m.test(docker)
     ) {
       throw new Error(`${item.id}: Redis artifact leaked when Redis disabled`);
     }
+  }
+
+  if (item.ai) {
+    if (!docker.includes('ai-redis:') || !docker.includes('ai-service:')) {
+      throw new Error(`${item.id}: AI services missing from docker-compose.yml`);
+    }
+    if (item.structure === 'separate') {
+      if (!(await exists(path.join(targetDir, 'ai-service')))) {
+        throw new Error(`${item.id}: separate ai-service/ directory missing`);
+      }
+      if (!(await exists(path.join(targetDir, 'ai-service/.env.migrate.example')))) {
+        throw new Error(`${item.id}: separate ai-service/.env.migrate.example missing`);
+      }
+      if (item.aiRuntime === 'typescript') {
+        const aiPkg = await fs.readFile(path.join(targetDir, 'ai-service/package.json'), 'utf8');
+        if (!aiPkg.includes('^24.15.0 || ^26.8.1')) {
+          throw new Error(`${item.id}: ai-service missing Node ^24.15.0 || ^26.8.1`);
+        }
+        if (!aiPkg.includes('link:./contracts')) {
+          throw new Error(`${item.id}: ai-service missing link:./contracts`);
+        }
+      }
+    } else if (!(await exists(path.join(targetDir, 'apps/ai-service')))) {
+      throw new Error(`${item.id}: monorepo apps/ai-service/ directory missing`);
+    }
+  } else if (docker.includes('ai-redis:') || docker.includes('ai-service:')) {
+    throw new Error(`${item.id}: AI services leaked when AI disabled`);
   }
 
   const oauthList = item.oauth ?? [];
@@ -485,6 +620,15 @@ async function main() {
         primaryDatabase: item.primaryDatabase,
         redis: item.redis,
         oauth: item.oauth,
+        ...(item.ai
+          ? {
+              ai: true,
+              aiRuntime: item.aiRuntime,
+              aiProviders: item.aiProviders,
+              aiDefaultProvider: item.aiDefaultProvider ?? item.aiProviders?.[0],
+              aiVectorDatabase: item.aiVectorDatabase,
+            }
+          : {}),
         overwrite: true,
       });
 

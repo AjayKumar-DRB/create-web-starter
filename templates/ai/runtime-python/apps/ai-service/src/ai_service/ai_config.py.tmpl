@@ -1,0 +1,40 @@
+"""Code-owned AI provider configuration (generated from CLI choices).
+
+Provider enablement lives in source code — never in environment variables.
+Secrets live exclusively in environment variables or ML-KEM-768-encrypted BYOK rows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .contracts import AiProviderId
+
+
+@dataclass(frozen=True)
+class RequestTimeoutsMs:
+    models_discovery: int = 10_000
+    chat_completion: int = 60_000
+    stream_heartbeat: int = 15_000
+    stream_total: int = 300_000
+    byok_probe: int = 10_000
+
+
+@dataclass(frozen=True)
+class AiStaticConfig:
+    enabled_providers: tuple[AiProviderId, ...]
+    default_provider: AiProviderId
+    model_cache_ttl_seconds: int = 900
+    request_timeouts_ms: RequestTimeoutsMs = RequestTimeoutsMs()
+    max_upload_bytes: int = 25 * 1024 * 1024
+    allow_app_key_fallback_by_default: bool = True
+
+
+AI_CONFIG = AiStaticConfig(
+    enabled_providers=(
+        {{#if AI_PROVIDER_OPENAI}}"openai",{{/if}}
+        {{#if AI_PROVIDER_ANTHROPIC}}"anthropic",{{/if}}
+        {{#if AI_PROVIDER_GOOGLE_GEMINI}}"google-gemini",{{/if}}
+    ),
+    default_provider="{{AI_DEFAULT_PROVIDER}}",
+)

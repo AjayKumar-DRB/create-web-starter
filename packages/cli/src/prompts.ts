@@ -1,5 +1,7 @@
 import { cancel, confirm, intro, isCancel, multiselect, outro, select, text } from '@clack/prompts';
 import {
+  type AiProvider,
+  type AiRuntime,
   type BackendFramework,
   type DatabaseOption,
   type FrontendFramework,
@@ -21,6 +23,13 @@ export interface PartialCliFlags {
   primaryDb?: PrimaryDatabase;
   postgresPort?: number;
   mongodbPort?: number;
+  ai?: boolean;
+  aiRuntime?: AiRuntime;
+  aiProviders?: AiProvider[];
+  aiDefaultProvider?: AiProvider;
+  aiVectorDb?: PrimaryDatabase;
+  aiPort?: number;
+  aiRedisPort?: number;
   redis?: boolean;
   redisPort?: number;
   oauth?: OAuthProvider[];
@@ -179,15 +188,113 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
     }
   }
 
+  const ai =
+    flags.ai !== undefined
+      ? flags.ai
+      : unwrapPrompt<boolean>(
+          await confirm({
+            message:
+              'Enable independent AI service foundation (Fastify/FastAPI, BYOK, RAG, queues)?',
+            initialValue: false,
+          })
+        );
+
+  let aiRuntime: AiRuntime | undefined = flags.aiRuntime;
+  let aiProviders: AiProvider[] | undefined = flags.aiProviders;
+  let aiDefaultProvider: AiProvider | undefined = flags.aiDefaultProvider;
+  let aiVectorDb: PrimaryDatabase | undefined = flags.aiVectorDb;
+  let aiPort = flags.aiPort ?? 8000;
+  let aiRedisPort = flags.aiRedisPort ?? 6380;
+
+  if (ai) {
+    aiRuntime =
+      flags.aiRuntime ??
+      unwrapPrompt<AiRuntime>(
+        await select<AiRuntime>({
+          message: 'Select AI service runtime (independent of backend):',
+          options: [
+            { value: 'typescript', label: 'TypeScript (Fastify 5, LangChain.js, BullMQ)' },
+            { value: 'python', label: 'Python (FastAPI, LangChain, Celery)' },
+          ],
+        })
+      );
+
+    if (flags.aiProviders === undefined) {
+      const pickedProviders = await multiselect<AiProvider>({
+        message: 'Select AI providers (Space to toggle, at least one required):',
+        required: true,
+        initialValues: ['openai'],
+        options: [
+          { value: 'openai', label: 'OpenAI' },
+          { value: 'anthropic', label: 'Anthropic (chat-only)' },
+          { value: 'google-gemini', label: 'Google Gemini' },
+        ],
+      });
+      if (isCancel(pickedProviders)) {
+        cancel('Operation cancelled.');
+        process.exit(0);
+      }
+      aiProviders = pickedProviders;
+    }
+
+    if (aiProviders && aiProviders.length > 1 && !aiDefaultProvider) {
+      aiDefaultProvider = unwrapPrompt<AiProvider>(
+        await select<AiProvider>({
+          message: 'Select default AI provider:',
+          options: aiProviders.map((p) => ({ value: p, label: p })),
+        })
+      );
+    } else if (aiProviders && aiProviders.length === 1 && !aiDefaultProvider) {
+      aiDefaultProvider = aiProviders[0];
+    }
+
+    if (database === 'both' && !aiVectorDb) {
+      aiVectorDb = unwrapPrompt<PrimaryDatabase>(
+        await select<PrimaryDatabase>({
+          message: 'Select vector database for AI embeddings:',
+          options: [
+            { value: 'postgres', label: 'PostgreSQL (pgvector)' },
+            { value: 'mongodb', label: 'MongoDB (Vector Search / Atlas Local)' },
+          ],
+        })
+      );
+    }
+
+    usedPorts.push({ service: 'Web', port: 3000 });
+    usedPorts.push({ service: 'API', port: 4000 });
+
+    if (flags.aiPort !== undefined) {
+      usedPorts.push({ service: 'AI Service', port: flags.aiPort });
+    } else {
+      aiPort = await promptHostPort('AI Service', 8000, usedPorts);
+    }
+
+    if (flags.aiRedisPort !== undefined) {
+      usedPorts.push({ service: 'AI Redis', port: flags.aiRedisPort });
+    } else {
+      aiRedisPort = await promptHostPort('AI Redis', 6380, usedPorts);
+    }
+
+    const queueLabel = aiRuntime === 'python' ? 'Celery' : 'BullMQ';
+    console.log(
+      pc.dim(
+        `  Note: Dedicated ai-redis (host ${aiRedisPort} / Compose ai-redis:6379) and ${queueLabel} are auto-enabled. App Redis stays separate.`
+      )
+    );
+  }
+
+  // Only prompt for optional App Redis when AI is disabled (Rev. 5.3 Section C).
   const redis =
     flags.redis !== undefined
       ? flags.redis
-      : unwrapPrompt<boolean>(
-          await confirm({
-            message: 'Enable Redis (caching, rate limiting, session cache)?',
-            initialValue: true,
-          })
-        );
+      : ai
+        ? false
+        : unwrapPrompt<boolean>(
+            await confirm({
+              message: 'Enable Redis (caching, rate limiting, session cache)?',
+              initialValue: true,
+            })
+          );
 
   let redisPort = flags.redisPort ?? 6379;
   if (redis) {
@@ -237,6 +344,17 @@ export async function runInteractivePrompts(flags: PartialCliFlags): Promise<Raw
     mongodbPort,
     redis,
     redisPort,
+    ...(ai
+      ? {
+          ai: true,
+          aiRuntime,
+          aiProviders,
+          aiDefaultProvider,
+          aiVectorDatabase: aiVectorDb,
+          aiPort,
+          aiRedisPort,
+        }
+      : { ai: false }),
     oauth,
     install,
     overwrite: flags.overwrite ?? false,
@@ -264,6 +382,8 @@ export function printSuccessOutro(options: {
   installed: boolean;
   hasPostgres: boolean;
   oauthProviders?: OAuthProvider[];
+  aiEnabled?: boolean;
+  aiRuntime?: AiRuntime;
 }): void {
   const {
     structure,
@@ -273,6 +393,8 @@ export function printSuccessOutro(options: {
     installed,
     hasPostgres,
     oauthProviders = [],
+    aiEnabled = false,
+    aiRuntime,
   } = options;
 
   const oauthHints: string[] = [];
@@ -283,13 +405,35 @@ export function printSuccessOutro(options: {
     );
   }
 
+  const aiHints: string[] = [];
+  if (aiEnabled) {
+    if (structure === 'separate') {
+      aiHints.push(
+        'Copy ai-service/.env.example -> ai-service/.env (and ai-service/.env.migrate.example -> ai-service/.env.migrate)'
+      );
+      if (aiRuntime === 'python') {
+        aiHints.push('Install Python AI service dependencies (see README.md)');
+      }
+    }
+    aiHints.push(
+      'Run AI migrations: node infrastructure/compose.mjs --profile migrate up ai-migrate'
+    );
+  }
+
   const steps =
     structure === 'separate'
       ? [
           `cd ${projectName}`,
           'Copy backend/.env.example -> backend/.env and frontend/.env.example -> frontend/.env',
           ...oauthHints,
-          ...(installed ? [] : ['pnpm --dir backend install && pnpm --dir frontend install']),
+          ...aiHints,
+          ...(installed
+            ? []
+            : [
+                aiEnabled && aiRuntime === 'typescript'
+                  ? 'pnpm --dir backend install && pnpm --dir frontend install && pnpm --dir ai-service install'
+                  : 'pnpm --dir backend install && pnpm --dir frontend install',
+              ]),
           'node infrastructure/compose.mjs up -d',
           ...(hasPostgres ? ['pnpm --dir backend db:migrate'] : []),
           'pnpm --dir backend seed:admin',
@@ -299,6 +443,7 @@ export function printSuccessOutro(options: {
           `cd ${projectName}`,
           'Copy .env.example -> .env  (e.g., cp .env.example .env)',
           ...oauthHints,
+          ...aiHints,
           ...(installed ? [] : ['pnpm install']),
           'pnpm infra:up',
           ...(hasPostgres ? ['pnpm db:migrate'] : []),

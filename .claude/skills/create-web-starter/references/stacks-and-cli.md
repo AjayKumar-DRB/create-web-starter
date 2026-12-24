@@ -2,22 +2,27 @@
 
 ## Supported Configuration Matrix
 
-| Dimension                     | Supported Values                   | Non-Interactive Default                | Notes                                                            |
-| ----------------------------- | ---------------------------------- | -------------------------------------- | ---------------------------------------------------------------- |
-| `--structure`                 | `monorepo`, `separate`             | `monorepo`                             | pnpm workspace vs standalone `frontend/` + `backend/`            |
-| `--frontend`                  | `nextjs`                           | `nextjs`                               | Next.js 16 (App Router, React 19, Tailwind CSS v4)               |
-| `-b, --backend`               | `express`, `nestjs`                | Required if non-TTY                    | Express 5 or NestJS 11 over shared core services                 |
-| `-d, --database`              | `postgres`, `mongodb`, `both`      | Required if non-TTY                    | PostgreSQL (Prisma 7), MongoDB (Mongoose 9), or both             |
-| `--primary-db`                | `postgres`, `mongodb`              | Required when `database=both`          | Primary DB owns Auth, Users, Sessions, Theme                     |
-| `--postgres-port`             | `1..65535`                         | `5432`                                 | Distinct from MongoDB/Redis ports when enabled                   |
-| `--mongodb-port`              | `1..65535`                         | `27017`                                | Distinct from Postgres/Redis ports when enabled                  |
-| `--redis` / `--no-redis`      | boolean                            | `false` (`true` in interactive prompt) | Non-blocking Redis cache + rate limiter                          |
-| `--redis-port`                | `1..65535`                         | `6379`                                 | Distinct when Redis enabled                                      |
-| `--oauth`                     | `none`, `google`, `github`, `both` | `none`                                 | Opt-in Google OIDC / GitHub OAuth (also accepts `google,github`) |
-| `--install` / `--no-install`  | boolean                            | `false` (`true` in interactive prompt) | Runs `pnpm install` after generation                             |
-| `--overwrite`                 | boolean                            | `false`                                | Overwrite non-empty directory (require explicit approval!)       |
-| `--dry-run`                   | boolean                            | `false`                                | Preview layers and file paths without writing                    |
-| `-h, --help`, `-v, --version` | flags                              | —                                      | Inspect CLI usage or installed version                           |
+| Dimension                       | Supported Values                       | Non-Interactive Default                | Notes                                                            |
+| ------------------------------- | -------------------------------------- | -------------------------------------- | ---------------------------------------------------------------- |
+| `--structure`                   | `monorepo`, `separate`                 | `monorepo`                             | pnpm workspace vs standalone `frontend/` + `backend/`            |
+| `--frontend`                    | `nextjs`                               | `nextjs`                               | Next.js 16 (App Router, React 19, Tailwind CSS v4)               |
+| `-b, --backend`                 | `express`, `nestjs`                    | Required if non-TTY                    | Express 5 or NestJS 11 over shared core services                 |
+| `-d, --database`                | `postgres`, `mongodb`, `both`          | Required if non-TTY                    | PostgreSQL (Prisma 7), MongoDB (Mongoose 9), or both             |
+| `--primary-db`                  | `postgres`, `mongodb`                  | Required when `database=both`          | Primary DB owns Auth, Users, Sessions, Theme                     |
+| `--postgres-port`               | `1..65535`                             | `5432`                                 | Distinct from MongoDB/Redis ports when enabled                   |
+| `--mongodb-port`                | `1..65535`                             | `27017`                                | Distinct from Postgres/Redis ports when enabled                  |
+| `--redis` / `--no-redis`        | boolean                                | `false` (`true` in interactive prompt) | Non-blocking Redis cache + rate limiter                          |
+| `--redis-port`                  | `1..65535`                             | `6379`                                 | Distinct when Redis enabled                                      |
+| `--oauth`                       | `none`, `google`, `github`, `both`     | `none`                                 | Opt-in Google OIDC / GitHub OAuth (also accepts `google,github`) |
+| `--ai`                          | boolean                                | `false`                                | Opt-in separate AI service + dedicated `ai-redis` (`:6380`)      |
+| `--ai-runtime`                  | `typescript`, `python`                 | Required when `--ai`                   | Fastify/BullMQ (Node `^24.15.0 \|\| ^26.8.1`) or FastAPI/Celery  |
+| `--ai-providers`                | `openai`, `anthropic`, `google-gemini` | Required when `--ai`                   | Comma-separated list; `--ai-default-provider` picks default      |
+| `--ai-vector-db`                | `postgres`, `mongodb`                  | Required when `--ai` + `database=both` | `pgvector` or MongoDB Vector Search                              |
+| `--ai-port` / `--ai-redis-port` | `1..65535`                             | `8000` / `6380`                        | Distinct host ports; `ai-redis` uses AOF + `noeviction`          |
+| `--install` / `--no-install`    | boolean                                | `false` (`true` in interactive prompt) | Runs `pnpm install` after generation                             |
+| `--overwrite`                   | boolean                                | `false`                                | Overwrite non-empty directory (require explicit approval!)       |
+| `--dry-run`                     | boolean                                | `false`                                | Preview layers and file paths without writing                    |
+| `-h, --help`, `-v, --version`   | flags                                  | —                                      | Inspect CLI usage or installed version                           |
 
 > Do **not** assume or attempt unsupported frameworks (Vue, Angular, Fastify, Django, Rails, Go) or databases (MySQL, SQLite).
 

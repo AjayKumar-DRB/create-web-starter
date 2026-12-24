@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectNameSchema, resolveGeneratorConfig } from './index.js';
+import {
+  DockerServiceFragmentSchema,
+  ProjectNameSchema,
+  parseAiProvidersSelection,
+  resolveGeneratorConfig,
+} from './index.js';
 
 describe('GeneratorConfig schemas', () => {
   it('validates npm-safe project names', () => {
@@ -154,5 +159,165 @@ describe('GeneratorConfig schemas', () => {
     expect(both.hasOAuth).toBe(true);
     expect(both.hasGoogleOAuth).toBe(true);
     expect(both.hasGithubOAuth).toBe(true);
+  });
+
+  it('defaults AI to disabled and rejects AI options when AI is disabled', () => {
+    const disabled = resolveGeneratorConfig({
+      projectName: 'no-ai',
+      backend: 'express',
+      database: 'postgres',
+    });
+    expect(disabled.aiEnabled).toBe(false);
+    expect(disabled.aiRuntime).toBeNull();
+    expect(disabled.aiQueue).toBeNull();
+    expect(disabled.aiProviders).toEqual([]);
+    expect(disabled.aiDefaultProvider).toBeNull();
+    expect(disabled.aiOperationalDatabase).toBeNull();
+    expect(disabled.aiVectorDatabase).toBeNull();
+    expect(disabled.aiDedicatedRedis).toBe(false);
+    expect(disabled.aiPort).toBe(8000);
+    expect(disabled.aiRedisPort).toBe(6380);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'bad-ai-flag',
+        backend: 'express',
+        database: 'postgres',
+        aiRuntime: 'python',
+      })
+    ).toThrow(/cannot be specified when ai is disabled/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'bad-ai-redis-port',
+        backend: 'express',
+        database: 'postgres',
+        aiRedisPort: 6385,
+      })
+    ).toThrow(/aiRedisPort/);
+  });
+
+  it('derives AI runtime, queue, dedicated ai-redis, providers, and DBs independently of app Redis', () => {
+    const tsAi = resolveGeneratorConfig({
+      projectName: 'ts-ai-app',
+      backend: 'express',
+      database: 'postgres',
+      ai: true,
+    });
+    expect(tsAi.aiEnabled).toBe(true);
+    expect(tsAi.aiRuntime).toBe('typescript');
+    expect(tsAi.aiQueue).toBe('bullmq');
+    expect(tsAi.aiProviders).toEqual(['openai']);
+    expect(tsAi.aiDefaultProvider).toBe('openai');
+    expect(tsAi.aiOperationalDatabase).toBe('postgres');
+    expect(tsAi.aiVectorDatabase).toBe('postgres');
+    expect(tsAi.aiDedicatedRedis).toBe(true);
+    expect(tsAi.redis).toBe(false);
+    expect(tsAi.aiPort).toBe(8000);
+    expect(tsAi.aiRedisPort).toBe(6380);
+
+    const pyAiBoth = resolveGeneratorConfig({
+      projectName: 'py-ai-both',
+      structure: 'separate',
+      backend: 'nestjs',
+      database: 'both',
+      primaryDatabase: 'postgres',
+      redis: true,
+      redisPort: 6379,
+      ai: true,
+      aiRuntime: 'python',
+      aiProviders: ['google-gemini', 'openai', 'openai'],
+      aiDefaultProvider: 'google-gemini',
+      aiVectorDatabase: 'mongodb',
+      aiPort: 8100,
+      aiRedisPort: 6381,
+    });
+    expect(pyAiBoth.aiRuntime).toBe('python');
+    expect(pyAiBoth.aiQueue).toBe('celery');
+    expect(pyAiBoth.aiProviders).toEqual(['openai', 'google-gemini']);
+    expect(pyAiBoth.aiDefaultProvider).toBe('google-gemini');
+    expect(pyAiBoth.aiOperationalDatabase).toBe('postgres');
+    expect(pyAiBoth.aiVectorDatabase).toBe('mongodb');
+    expect(pyAiBoth.aiDedicatedRedis).toBe(true);
+    expect(pyAiBoth.redis).toBe(true);
+    expect(pyAiBoth.redisPort).toBe(6379);
+    expect(pyAiBoth.aiRedisPort).toBe(6381);
+  });
+
+  it('validates AI providers, vector DB, and host port conflicts', () => {
+    expect(parseAiProvidersSelection('google-gemini, openai')).toEqual(['openai', 'google-gemini']);
+    expect(() => parseAiProvidersSelection('')).toThrow(/cannot be empty/);
+    expect(() => parseAiProvidersSelection('openai,unknown')).toThrow(/Invalid AI provider/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-no-providers',
+        backend: 'express',
+        database: 'postgres',
+        ai: true,
+        aiProviders: [],
+      })
+    ).toThrow(/At least one AI provider/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-bad-default',
+        backend: 'express',
+        database: 'postgres',
+        ai: true,
+        aiProviders: ['openai'],
+        aiDefaultProvider: 'anthropic',
+      })
+    ).toThrow(/must be included in aiProviders/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-both-no-vec',
+        backend: 'express',
+        database: 'both',
+        primaryDatabase: 'postgres',
+        ai: true,
+      })
+    ).toThrow(/aiVectorDatabase/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-vec-mismatch',
+        backend: 'express',
+        database: 'postgres',
+        ai: true,
+        aiVectorDatabase: 'mongodb',
+      })
+    ).toThrow(/incompatible/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-port-collision-redis',
+        backend: 'express',
+        database: 'postgres',
+        redis: true,
+        redisPort: 6380,
+        ai: true,
+        aiRedisPort: 6380,
+      })
+    ).toThrow(/Duplicate host port 6380/);
+
+    expect(() =>
+      resolveGeneratorConfig({
+        projectName: 'ai-port-collision-api',
+        backend: 'express',
+        database: 'postgres',
+        ai: true,
+        aiPort: 4000,
+      })
+    ).toThrow(/Duplicate host port 4000/);
+
+    expect(
+      DockerServiceFragmentSchema.safeParse({
+        serviceName: 'postgres',
+        yaml: '  postgres:\n    image: pgvector/pgvector:0.8.7-pg17',
+        override: true,
+      }).success
+    ).toBe(true);
   });
 });

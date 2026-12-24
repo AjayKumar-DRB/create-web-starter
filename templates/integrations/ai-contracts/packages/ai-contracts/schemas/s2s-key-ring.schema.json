@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://create-web-starter.dev/schemas/s2s-key-ring-v1.json",
+  "title": "cws-s2s-v1 HMAC-SHA-256 Key Ring",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "keys"],
+  "properties": {
+    "format": { "const": "cws-s2s-keys-v1" },
+    "keys": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keyId", "keyVersion", "secretBase64", "status"],
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9._:-]+$"
+          },
+          "keyVersion": { "type": "integer", "minimum": 1 },
+          "secretBase64": {
+            "type": "string",
+            "minLength": 44,
+            "description": "Base64-encoded CSPRNG secret (>= 32 decoded bytes for HMAC-SHA-256)."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "verify_only", "retired"]
+          },
+          "notBefore": { "type": "string", "format": "date-time" },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

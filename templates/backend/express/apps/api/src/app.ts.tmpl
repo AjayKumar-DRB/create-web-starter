@@ -26,12 +26,25 @@ import { createHealthRouter } from './routes/health.routes.js';
 import { createNotesRouter } from './routes/notes.routes.js';{{#if HAS_OAUTH}}
 import { createOAuthRouter } from './routes/oauth.routes.js';{{/if}}
 import { createThemeRouter } from './routes/theme.routes.js';
-import { createOriginAndCsrfMiddleware } from './security/middleware.js';
+import { createOriginAndCsrfMiddleware } from './security/middleware.js';{{#if HAS_AI}}
+import { AiS2sClient } from './ai/ai-client.js';
+import { createAiBridgeRouter } from './ai/express/ai.routes.js';
+import { loadActiveS2sSigningKey } from './ai/s2s-signer.js';
+import {
+  PersonalWorkspaceResolver,
+  type WorkspaceContextResolver,
+} from './ai/workspace-resolver.js';
+
+export interface AiBridgeOptions {
+  aiClient?: AiS2sClient;
+  workspaceResolver?: WorkspaceContextResolver;
+}{{/if}}
 
 export function createApp(
   customContainer?: RuntimeContainer,
   customEnv?: AppEnv{{#if HAS_OAUTH}},
-  oauthOptions?: OAuthServiceOptions{{/if}}
+  oauthOptions?: OAuthServiceOptions{{/if}}{{#if HAS_AI}},
+  aiOptions?: AiBridgeOptions{{/if}}
 ): {
   app: express.Express;
   container: RuntimeContainer;
@@ -117,7 +130,34 @@ export function createApp(
   app.use('/api/v1/auth/oauth', createOAuthRouter(oauthService, authService, env));{{/if}}
   app.use('/api/v1/auth', createAuthRouter(authService, env));
   app.use('/api/v1/theme', createThemeRouter(themeService, authService, env));
-  app.use('/api/v1/notes', createNotesRouter(notesService, authService, env));
+  app.use('/api/v1/notes', createNotesRouter(notesService, authService, env));{{#if HAS_AI}}
+  const aiClient =
+    aiOptions?.aiClient ??
+    (process.env.AI_S2S_KEYS_JSON || process.env.AI_S2S_KEYS_FILE
+      ? new AiS2sClient(
+          process.env.AI_INTERNAL_URL ?? 'http://127.0.0.1:{{AI_PORT}}',
+          loadActiveS2sSigningKey({
+            s2sKeysJson: process.env.AI_S2S_KEYS_JSON,
+            s2sKeysFile: process.env.AI_S2S_KEYS_FILE,
+            activeKeyId: process.env.AI_S2S_ACTIVE_KEY_ID,
+            activeKeyVersion: process.env.AI_S2S_ACTIVE_KEY_VERSION
+              ? Number.parseInt(process.env.AI_S2S_ACTIVE_KEY_VERSION, 10)
+              : undefined,
+          }),
+          isEffectiveProductionRuntime(env)
+        )
+      : null);
+  if (aiClient) {
+    app.use(
+      '/api/v1/ai',
+      createAiBridgeRouter({
+        authService,
+        env,
+        aiClient,
+        workspaceResolver: aiOptions?.workspaceResolver ?? new PersonalWorkspaceResolver(),
+      })
+    );
+  }{{/if}}
 
   app.use((_req, res) => {
     res.status(404).json({

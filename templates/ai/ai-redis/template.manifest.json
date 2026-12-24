@@ -1,0 +1,23 @@
+{
+  "id": "ai/ai-redis",
+  "description": "Dedicated AI Redis instance (AOF + everysec + noeviction + memory headroom) completely separate from optional App Redis",
+  "envVars": [
+    {
+      "key": "AI_REDIS_PORT",
+      "value": "{{AI_REDIS_PORT}}",
+      "comment": "Host port mapped to dedicated AI Redis container (internal container port stays 6379)"
+    },
+    {
+      "key": "AI_REDIS_URL",
+      "value": "redis://127.0.0.1:{{AI_REDIS_PORT}}",
+      "comment": "Dedicated AI Redis host URL for local dev (inside Docker Compose AI services override to redis://ai-redis:6379)"
+    }
+  ],
+  "dockerServices": [
+    {
+      "serviceName": "ai-redis",
+      "volumeName": "ai_redis_data",
+      "yaml": "  ai-redis:\n    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe\n    restart: unless-stopped\n    mem_limit: 512m\n    command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--maxmemory', '384mb', '--maxmemory-policy', 'noeviction']\n    ports:\n      - '127.0.0.1:${AI_REDIS_PORT:-{{AI_REDIS_PORT}}}:6379'\n    volumes:\n      - ai_redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+    }
+  ]
+}

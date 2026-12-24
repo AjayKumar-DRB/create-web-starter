@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://create-web-starter.dev/schemas/ai-error-envelope-v1.json",
+  "title": "AI Service Error Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["error"],
+  "properties": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "requestId", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "VALIDATION_ERROR",
+            "INVALID_REQUEST_TARGET",
+            "UNAUTHORIZED",
+            "UNKNOWN_S2S_KEY",
+            "INVALID_S2S_SIGNATURE",
+            "REPLAY_DETECTED",
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "CONFLICT",
+            "RATE_LIMITED",
+            "PROVIDER_NOT_CONFIGURED",
+            "PROVIDER_CAPABILITY_UNSUPPORTED",
+            "BYOK_KEY_INACTIVE",
+            "BYOK_INVALID_KEY",
+            "BYOK_KEY_DELETED",
+            "BYOK_DECRYPTION_FAILED",
+            "EMBEDDING_DIMENSION_MISMATCH",
+            "SERVICE_UNAVAILABLE",
+            "UPSTREAM_TIMEOUT"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1 },
+        "requestId": { "type": "string", "minLength": 1 },
+        "retryable": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+// Isolated MongoDB users for create-web-starter AI Foundation (dev/test only).
+// Replace dev passwords before any non-local deployment.
+
+const aiOpDbName = '{{PROJECT_NAME}}_ai_op';
+const aiVecDbName = '{{PROJECT_NAME}}_ai_vec';
+
+const aiOpDb = db.getSiblingDB(aiOpDbName);
+aiOpDb.createUser({
+  user: 'ai_op_migrator',
+  pwd: 'ai_op_migrator_dev',
+  roles: [{ role: 'dbOwner', db: aiOpDbName }],
+});
+aiOpDb.createUser({
+  user: 'ai_op_runtime',
+  pwd: 'ai_op_runtime_dev',
+  roles: [{ role: 'readWrite', db: aiOpDbName }],
+});
+
+const aiVecDb = db.getSiblingDB(aiVecDbName);
+aiVecDb.createUser({
+  user: 'ai_vec_migrator',
+  pwd: 'ai_vec_migrator_dev',
+  roles: [{ role: 'dbOwner', db: aiVecDbName }],
+});
+aiVecDb.createUser({
+  user: 'ai_vec_runtime',
+  pwd: 'ai_vec_runtime_dev',
+  roles: [{ role: 'readWrite', db: aiVecDbName }],
+});

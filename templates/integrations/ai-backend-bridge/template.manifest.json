@@ -1,0 +1,58 @@
+{
+  "id": "integrations/ai-backend-bridge",
+  "description": "Express 5 & NestJS 11 backend-to-AI-service S2S bridge (browser session + CSRF + personal-workspace ownership + split permissions + low-level HTTP/1.1 cws-s2s-v1 signer + SSE proxy)",
+  "packageMerges": {
+    "apps/api/package.json": {
+      "dependencies": {
+        "{{PROJECT_SCOPE}}/ai-contracts": "workspace:*"
+      }
+    }
+  },
+  "envVars": [
+    {
+      "key": "AI_PORT",
+      "value": "{{AI_PORT}}",
+      "comment": "Host port mapped to the independent AI service (container port stays 8000)"
+    },
+    {
+      "key": "AI_INTERNAL_URL",
+      "value": "{{AI_INTERNAL_URL}}",
+      "comment": "Origin-only URL for backend -> AI service S2S calls (use https:// in production)"
+    },
+    {
+      "key": "AI_INSTALLATION_ID",
+      "value": "inst_{{PROJECT_NAME}}_dev",
+      "comment": "Immutable installation identifier bound into BYOK ML-KEM-768 AAD"
+    },
+    {
+      "key": "AI_OPERATIONAL_DB_KIND",
+      "value": "{{AI_OPERATIONAL_DB}}",
+      "comment": "AI operational persistence database kind (always matches primary database)"
+    },
+    {
+      "key": "AI_VECTOR_DB_KIND",
+      "value": "{{AI_VECTOR_DB}}",
+      "comment": "AI vector storage database kind"
+    },
+    {
+      "key": "AI_S2S_KEYS_JSON",
+      "value": "",
+      "comment": "cws-s2s-v1 HMAC key ring JSON (32+ random bytes per key; backend & AI service ONLY, never frontend or ai-migrate)"
+    },
+    {
+      "key": "OPENAI_API_KEY",
+      "value": "",
+      "comment": "Optional application-owned OpenAI API key (AI service only; never expose to frontend)"
+    },
+    {
+      "key": "ANTHROPIC_API_KEY",
+      "value": "",
+      "comment": "Optional application-owned Anthropic API key (AI service only; never expose to frontend)"
+    },
+    {
+      "key": "GEMINI_API_KEY",
+      "value": "",
+      "comment": "Optional application-owned Google Gemini API key (AI service only; never expose to frontend)"
+    }
+  ]
+}

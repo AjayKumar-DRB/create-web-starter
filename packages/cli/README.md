@@ -5,7 +5,7 @@
 
 **Generate your SaaS foundation. Build your product on top of it.**
 
-Interactive and non-interactive CLI that scaffolds a modular full-stack TypeScript web application foundation (**Next.js 16**, **Tailwind CSS v4**, **Express 5** or **NestJS 11**, **PostgreSQL** and/or **MongoDB**, optional **Redis**, authentication, RBAC, live theme editor, Docker Compose, and **Vite+** testing/linting).
+Interactive and non-interactive CLI (`v0.2.0`) that scaffolds a modular full-stack TypeScript web application foundation (**Next.js 16**, **Tailwind CSS v4**, **Express 5** or **NestJS 11**, **PostgreSQL** and/or **MongoDB**, optional **Redis**, optional **Google/GitHub OAuth**, optional **TypeScript or Python AI service foundation**, authentication, RBAC, live theme editor, Docker Compose, and **Vite+** testing/linting).
 
 > `create-web-starter` provides your application foundation. Review security, accessibility, privacy, and infrastructure configuration before deploying to production.
 
@@ -40,7 +40,8 @@ npx create-web-starter my-app
 
 ## Prerequisites
 
-- **Node.js:** `^22.21.0 || ^24.10.0 || ^26.0.0` (e.g. Node `22.21+`, `24.10+`, or `26.0+`)
+- **Node.js:** `^22.21.0 || ^24.10.0 || ^26.0.0` (e.g. Node `22.21+`, `24.10+`, or `26.0+`). When **TypeScript AI** (`--ai --ai-runtime typescript`) is enabled, Node `^24.15.0 || ^26.8.1` is required for ML-KEM-768 raw-key serialization (scoped to `ai-service/` in Separate mode).
+- **Python (optional):** `>=3.12,<3.14` only when `--ai --ai-runtime python` is enabled.
 - **pnpm:** `>=11.29.1 <12` (`pnpm@11.29.1`)
 - **Docker:** Docker Desktop or Docker Engine (to run local database/Redis containers)
 
@@ -52,6 +53,7 @@ Every generated project includes only the technologies you select:
 - **Backend (`Express 5` or `NestJS 11`):** Mutually exclusive API adapter over shared Zod validation schemas and core services (`/api/v1/health`, `/api/v1/auth/*`, `/api/v1/theme/*`, `/api/v1/notes`), Argon2id password hashing, SHA-256 database-backed opaque session tokens (`ws_session` `HttpOnly` cookie, not JWTs), separate memory-held `X-CSRF-Token` verification on authenticated state changes (including active-session logout), and `Origin`/Fetch Metadata validation.
 - **Databases & Cache:** PostgreSQL (`Prisma 7` + `@prisma/adapter-pg`), MongoDB (`Mongoose 9`), or both independently (`primaryDatabase` owns auth/users/sessions/theme; secondary DB handles independent modules like notes), plus optional Redis (`ioredis`).
 - **Optional OAuth (`--oauth`):** Opt-in Google OIDC and/or GitHub OAuth 2.0 using `jose` + `tldts` (`S256` PKCE, `OAUTH_STATE_SECRET` 64-hex HKDF + AES-256-GCM sealing, cookie-bound `ws_oauth_tx` atomic single-use state, top-level navigation initiation, explicit linking under `/settings/security`, zero automatic email merging, zero OAuth footprint when disabled).
+- **Optional AI Service Foundation (`--ai`):** Opt-in separate AI microservice in **TypeScript** (Fastify 5, LangChain.js/LangGraph.js, BullMQ) or **Python** (FastAPI 0.168.4, LangChain/LangGraph, Celery) sharing an OpenAPI 3.1 contract, dedicated `ai-redis` (`AOF` + `noeviction` on `:6380`), `cws-s2s-v1` HMAC-SHA-256 signing + durable DB replay protection (`ai_op.s2s_replay_nonces`), independent operational (`ai_op`) & vector (`ai_vec`) persistence (`pgvector` or MongoDB Vector Search), ML-KEM-768 BYOK envelope encryption (optional AWS KMS), and isolated migration credentials (`ai-migrate` profile).
 - **Tooling & Tests:** **Vite+** (`vp check` for Oxfmt/Oxlint/TypeScript), `Vitest` unit + Supertest contract tests, React Testing Library, and `Playwright` E2E specs.
 
 ## Technology Configuration Matrix
@@ -108,24 +110,31 @@ npx create-web-starter my-saas -b express -d postgres --no-redis --dry-run
 
 ## CLI Options
 
-| Flag                         | Description                                                   | Values / Default                                    |
-| ---------------------------- | ------------------------------------------------------------- | --------------------------------------------------- |
-| `[PROJECTNAME]`              | Target directory & project name (`a-z`, `0-9`, `-`, `_`, `.`) | Prompted                                            |
-| `--structure <structure>`    | Project layout                                                | `monorepo` (default), `separate`                    |
-| `--frontend <frontend>`      | Frontend framework                                            | `nextjs`                                            |
-| `-b, --backend <backend>`    | Backend framework                                             | `express`, `nestjs`                                 |
-| `-d, --database <database>`  | Database setup                                                | `postgres`, `mongodb`, `both`                       |
-| `--primary-db <primary_db>`  | Primary database when `--database both`                       | `postgres`, `mongodb`                               |
-| `--postgres-port <port>`     | PostgreSQL Docker host port                                   | `5432`                                              |
-| `--mongodb-port <port>`      | MongoDB Docker host port                                      | `27017`                                             |
-| `--redis` / `--no-redis`     | Enable or disable Redis integration                           | `false` when omitted non-interactively              |
-| `--redis-port <port>`        | Redis Docker host port                                        | `6379`                                              |
-| `--oauth <providers>`        | Optional Google/GitHub social sign-in                         | `none`, `google`, `github`, `both` (`none` default) |
-| `--install` / `--no-install` | Run `pnpm install` after generation                           | `false` when omitted non-interactively              |
-| `--overwrite`                | Overwrite an existing non-empty directory                     | `false`                                             |
-| `--dry-run`                  | Preview file list without writing files                       | `false`                                             |
-| `-h, --help`                 | Print help message                                            | —                                                   |
-| `-v, --version`              | Print installed CLI version                                   | —                                                   |
+| Flag                         | Description                                                   | Values / Default                                           |
+| ---------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
+| `[PROJECTNAME]`              | Target directory & project name (`a-z`, `0-9`, `-`, `_`, `.`) | Prompted                                                   |
+| `--structure <structure>`    | Project layout                                                | `monorepo` (default), `separate`                           |
+| `--frontend <frontend>`      | Frontend framework                                            | `nextjs`                                                   |
+| `-b, --backend <backend>`    | Backend framework                                             | `express`, `nestjs`                                        |
+| `-d, --database <database>`  | Database setup                                                | `postgres`, `mongodb`, `both`                              |
+| `--primary-db <primary_db>`  | Primary database when `--database both`                       | `postgres`, `mongodb`                                      |
+| `--postgres-port <port>`     | PostgreSQL Docker host port                                   | `5432`                                                     |
+| `--mongodb-port <port>`      | MongoDB Docker host port                                      | `27017`                                                    |
+| `--redis` / `--no-redis`     | Enable or disable Redis integration                           | `false` when omitted non-interactively                     |
+| `--redis-port <port>`        | Redis Docker host port                                        | `6379`                                                     |
+| `--oauth <providers>`        | Optional Google/GitHub social sign-in                         | `none`, `google`, `github`, `both` (`none` default)        |
+| `--ai`                       | Enable optional modular AI service foundation                 | `false` when omitted non-interactively                     |
+| `--ai-runtime <runtime>`     | AI service runtime (requires `--ai`)                          | `typescript` (Fastify/BullMQ) or `python` (FastAPI/Celery) |
+| `--ai-providers <list>`      | Enabled AI providers (requires `--ai`)                        | Comma-separated `openai`, `anthropic`, `google-gemini`     |
+| `--ai-default-provider <p>`  | Default AI provider (must be in `--ai-providers`)             | First entry in `--ai-providers`                            |
+| `--ai-vector-db <db>`        | Vector storage backend (required when `--database both`)      | `postgres` (`pgvector`) or `mongodb`                       |
+| `--ai-port <port>`           | AI service host port                                          | `8000`                                                     |
+| `--ai-redis-port <port>`     | Dedicated AI Redis host port (`AOF` + `noeviction`)           | `6380`                                                     |
+| `--install` / `--no-install` | Run `pnpm install` after generation                           | `false` when omitted non-interactively                     |
+| `--overwrite`                | Overwrite an existing non-empty directory                     | `false`                                                    |
+| `--dry-run`                  | Preview file list without writing files                       | `false`                                                    |
+| `-h, --help`                 | Print help message                                            | —                                                          |
+| `-v, --version`              | Print installed CLI version                                   | —                                                          |
 
 ## Monorepo vs Separate
 
@@ -316,6 +325,7 @@ my-app/
 - **`HTTP 503` on `/api/v1/auth/login`, `/api/v1/auth/register`, or `/api/v1/health`:** In `development`/`test`, an unreachable Redis logs a warning and falls back to bounded in-memory rate limiting. In effective production (`NODE_ENV=production` or `https://` origins), auth login and registration fail closed with `503 SERVICE_UNAVAILABLE` rather than disabling brute-force protection, and `GET /api/v1/health` returns `503` (`status: "degraded"`). Authenticated endpoints backed by the primary database remain operational, and rate limiting resumes automatically when Redis recovers.
 - **Cross-site cookies blocked (`SameSite=None`):** Local proxy mode defaults to `AUTH_DEPLOYMENT_MODE=same-origin` with `SameSite=Lax`. When `--oauth` is enabled, only `same-origin` and PSL-validated same-site `cross-origin` deployments (with `API_PUBLIC_URL` set and matching `SameSite=Lax` cookies) are supported—genuinely cross-site deployments are rejected at startup.
 - **OAuth startup validation errors (`OAUTH_STATE_SECRET`, `GOOGLE_*`, `GITHUB_*`):** When generated with `--oauth`, set `OAUTH_STATE_SECRET` to 64 hex chars (`openssl rand -hex 32`; PowerShell: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`) and replace placeholder provider client IDs/secrets in the backend `.env` (never in `frontend/.env`). Register callback URLs matching `<APP_ORIGIN|API_PUBLIC_URL>/api/v1/auth/oauth/<provider>/callback`.
+- **AI service setup & migration isolation (`--ai`):** In Separate mode, copy `ai-service/.env.example -> ai-service/.env` and `ai-service/.env.migrate.example -> ai-service/.env.migrate` (never inject `AI_S2S_KEYS_JSON` into `ai-migrate` or frontend/backend migration vars). Run AI migrations with `node infrastructure/compose.mjs --profile migrate up ai-migrate`. For TypeScript AI, ensure Node `^24.15.0 || ^26.8.1`; for Python AI, use Python `>=3.12,<3.14`.
 
 ## AI-Agent Skill
 

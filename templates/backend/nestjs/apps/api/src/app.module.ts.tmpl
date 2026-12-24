@@ -17,24 +17,42 @@ import { OAuthController } from './modules/auth/oauth.controller.js';{{/if}}
 import { HealthController } from './modules/health/health.controller.js';
 import { NotesController } from './modules/notes/notes.controller.js';
 import { ThemeController } from './modules/theme/theme.controller.js';
-import { CsrfAndOriginGuard, RolesGuard, SessionAuthGuard } from './security/guards.js';
+import { CsrfAndOriginGuard, RolesGuard, SessionAuthGuard } from './security/guards.js';{{#if HAS_AI}}
+import { isEffectiveProductionRuntime } from '{{PROJECT_SCOPE}}/config';
+import { AiS2sClient } from './ai/ai-client.js';
+import { AI_BRIDGE_TOKENS, AiBridgeController } from './ai/nestjs/ai.controller.js';
+import { loadActiveS2sSigningKey } from './ai/s2s-signer.js';
+import {
+  PersonalWorkspaceResolver,
+  type WorkspaceContextResolver,
+} from './ai/workspace-resolver.js';
+
+export interface AiBridgeModuleOptions {
+  aiClient?: AiS2sClient;
+  workspaceResolver?: WorkspaceContextResolver;
+}{{/if}}
 
 @Module({})
 export class AppModule {
-  static register({{#if HAS_OAUTH}}
+  static register(
     customContainer?: RuntimeContainer,
-    customEnv?: AppEnv,
-    oauthOptions?: OAuthServiceOptions
-  {{else}}customContainer?: RuntimeContainer, customEnv?: AppEnv{{/if}}): DynamicModule {
+    customEnv?: AppEnv{{#if HAS_OAUTH}},
+    oauthOptions?: OAuthServiceOptions{{/if}}{{#if HAS_AI}},
+    aiOptions?: AiBridgeModuleOptions{{/if}}
+  ): DynamicModule {
+    {{#if HAS_AI}}const enableAiBridge = Boolean(
+      aiOptions?.aiClient || process.env.AI_S2S_KEYS_JSON || process.env.AI_S2S_KEYS_FILE
+    );{{/if}}
     return {
       module: AppModule,
-      controllers: [{{#if HAS_OAUTH}}
-        AuthController,
-        OAuthController,
+      controllers: [
+        AuthController,{{#if HAS_OAUTH}}
+        OAuthController,{{/if}}
         ThemeController,
         HealthController,
-        NotesController,
-      {{else}}AuthController, ThemeController, HealthController, NotesController{{/if}}],
+        NotesController,{{#if HAS_AI}}
+        ...(enableAiBridge ? [AiBridgeController] : []),{{/if}}
+      ],
       providers: [
         {
           provide: TOKENS.APP_ENV,
@@ -74,7 +92,35 @@ export class AppModule {
           provide: TOKENS.NOTES_SERVICE,
           inject: [TOKENS.CONTAINER],
           useFactory: (c: RuntimeContainer) => new NotesService(c.noteRepo),
-        },
+        },{{#if HAS_AI}}
+        ...(enableAiBridge
+          ? [
+              {
+                provide: AI_BRIDGE_TOKENS.WORKSPACE_RESOLVER,
+                useFactory: (): WorkspaceContextResolver =>
+                  aiOptions?.workspaceResolver ?? new PersonalWorkspaceResolver(),
+              },
+              {
+                provide: AI_BRIDGE_TOKENS.AI_CLIENT,
+                inject: [TOKENS.APP_ENV],
+                useFactory: (env: AppEnv): AiS2sClient => {
+                  if (aiOptions?.aiClient) return aiOptions.aiClient;
+                  return new AiS2sClient(
+                    process.env.AI_INTERNAL_URL ?? 'http://127.0.0.1:{{AI_PORT}}',
+                    loadActiveS2sSigningKey({
+                      s2sKeysJson: process.env.AI_S2S_KEYS_JSON,
+                      s2sKeysFile: process.env.AI_S2S_KEYS_FILE,
+                      activeKeyId: process.env.AI_S2S_ACTIVE_KEY_ID,
+                      activeKeyVersion: process.env.AI_S2S_ACTIVE_KEY_VERSION
+                        ? Number.parseInt(process.env.AI_S2S_ACTIVE_KEY_VERSION, 10)
+                        : undefined,
+                    }),
+                    isEffectiveProductionRuntime(env)
+                  );
+                },
+              },
+            ]
+          : []),{{/if}}
         SessionAuthGuard,
         RolesGuard,
         {

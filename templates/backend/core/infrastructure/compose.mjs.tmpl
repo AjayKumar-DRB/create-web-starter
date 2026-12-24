@@ -21,6 +21,23 @@ if (!fs.existsSync(expectedEnvPath)) {
   );
   process.exit(1);
 }
+{{#if HAS_AI}}
+const isSeparateAi = '{{PROJECT_STRUCTURE}}' === 'separate';
+if (isSeparateAi) {
+  const aiEnvPath = path.resolve(projectRoot, 'ai-service/.env');
+  if (!fs.existsSync(aiEnvPath)) {
+    console.error(
+      [
+        `Configuration file not found: ${aiEnvPath}`,
+        '',
+        'Copy ai-service/.env.example to ai-service/.env and configure your environment',
+        'before starting the infrastructure (no automatic fallback to .env.example).',
+      ].join('\n')
+    );
+    process.exit(1);
+  }
+}
+{{/if}}
 
 const args = process.argv.slice(2);
 const composeArgs =

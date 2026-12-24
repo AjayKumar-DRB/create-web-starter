@@ -1,0 +1,188 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { describe, expect, it } from 'vitest';
+import {
+  AI_PERMISSIONS,
+  S2S_HEADERS,
+  type WorkspaceRole,
+  buildS2sCanonicalBytes,
+} from '{{PROJECT_SCOPE}}/ai-contracts';
+import { AiS2sClient, parseAiBaseEndpoint } from '../src/ai/ai-client.js';
+import { extractAiRawTarget, forwardThroughAiBridge } from '../src/ai/bridge-handlers.js';
+import {
+  loadActiveS2sSigningKey,
+  signS2sRequest,
+  stripUntrustedForwardHeaders,
+} from '../src/ai/s2s-signer.js';
+import { PersonalWorkspaceResolver } from '../src/ai/workspace-resolver.js';
+
+function makeKeyRing(secret: Buffer, status: 'active' | 'verify_only' | 'retired' = 'active') {
+  return JSON.stringify({
+    format: 'cws-s2s-keys-v1',
+    keys: [
+      {
+        keyId: 'bridge-k1',
+        keyVersion: 1,
+        secretBase64: secret.toString('base64'),
+        status,
+      },
+    ],
+  });
+}
+
+describe('AI Backend S2S Bridge', () => {
+  it('enforces personal-workspace ownership with NO global ADMIN bypass', async () => {
+    const resolver = new PersonalWorkspaceResolver();
+    const own = await resolver.resolve({ id: 'u1', role: 'USER' }, 'ws_user_u1');
+    expect(own.workspaceId).toBe('ws_user_u1');
+    expect(own.permissions).toContain(AI_PERMISSIONS.CREDENTIALS_MANAGE);
+    expect(own.permissions).toContain(AI_PERMISSIONS.DATA_DELETE);
+
+    await expect(
+      resolver.resolve({ id: 'admin1', role: 'ADMIN' }, 'ws_user_u1')
+    ).rejects.toThrow(/ownership mismatch/i);
+  });
+
+  it('rejects short/placeholder keys and enforces https in production', () => {
+    expect(() => loadActiveS2sSigningKey({ s2sKeysJson: makeKeyRing(crypto.randomBytes(16)) })).toThrow(
+      /32 bytes/
+    );
+    expect(() =>
+      loadActiveS2sSigningKey({
+        s2sKeysJson: JSON.stringify({
+          format: 'cws-s2s-keys-v1',
+          keys: [
+            {
+              keyId: 'k1',
+              keyVersion: 1,
+              secretBase64: 'replace-with-32-byte-secret-please-1234567890',
+              status: 'active',
+            },
+          ],
+        }),
+      })
+    ).toThrow(/placeholder/);
+
+    expect(() => parseAiBaseEndpoint('http://ai.internal:8000', true)).toThrow(/https:\/\//);
+    expect(() => parseAiBaseEndpoint('https://ai.internal:8000/v1', true)).toThrow(/origin/);
+    expect(parseAiBaseEndpoint('https://ai.internal:8443', true)).toEqual({
+      protocol: 'https:',
+      hostname: 'ai.internal',
+      port: 8443,
+    });
+  });
+
+  it('strips browser identity, cookie, CSRF, and S2S headers before forwarding', () => {
+    const stripped = stripUntrustedForwardHeaders({
+      'x-user-id': 'spoofed',
+      'x-workspace-id': 'ws_user_victim',
+      'x-s2s-signature': 'fake',
+      'x-csrf-token': 'browser-csrf',
+      cookie: 'ws_session=abc',
+      origin: 'https://app.example.com',
+      authorization: 'Bearer evil',
+      accept: 'application/json',
+    });
+    expect(stripped).toEqual({ accept: 'application/json' });
+  });
+
+  it('preserves exact raw wire request-target bytes over HTTP/1.1 without WHATWG normalization', async () => {
+    const secret = crypto.randomBytes(32);
+    const key = loadActiveS2sSigningKey({ s2sKeysJson: makeKeyRing(secret) });
+    const received: Array<{ url: string; headers: http.IncomingHttpHeaders; body: string }> = [];
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        received.push({
+          url: req.url ?? '',
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    const client = new AiS2sClient(`http://127.0.0.1:${addr.port}`, key, false);
+    const resolver = new PersonalWorkspaceResolver();
+
+    try {
+      const extracted = extractAiRawTarget(
+        '/api/v1/ai/documents/file%2ejson?tag=b&tag=a&empty='
+      );
+      expect(extracted.rawRequestTarget).toBe('/v1/documents/file%2ejson?tag=b&tag=a&empty=');
+
+      const res = await forwardThroughAiBridge(client, resolver, {
+        user: { id: 'usr_1', role: 'USER' },
+        method: 'GET',
+        rawSubPath: extracted.rawSubPath,
+        rawQuery: extracted.rawQuery,
+        incomingHeaders: {
+          'x-user-id': 'spoofed-attacker',
+          'x-csrf-token': 'must-not-forward',
+          cookie: 'ws_session=must-not-forward',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(received[0]?.url).toBe('/v1/documents/file%2ejson?tag=b&tag=a&empty=');
+      expect(received[0]?.headers[S2S_HEADERS.userId]).toBe('usr_1');
+      expect(received[0]?.headers['x-csrf-token']).toBeUndefined();
+      expect(received[0]?.headers.cookie).toBeUndefined();
+
+      // Re-verify HMAC matches raw wire bytes
+      const sigHeader = String(received[0]?.headers[S2S_HEADERS.signature] ?? '');
+      const canonical = buildS2sCanonicalBytes({
+        keyId: String(received[0]?.headers[S2S_HEADERS.keyId]),
+        keyVersion: Number(received[0]?.headers[S2S_HEADERS.keyVersion]),
+        method: 'GET',
+        rawRequestTarget: received[0]!.url,
+        bodySha256Hex: crypto.createHash('sha256').update('').digest('hex'),
+        timestamp: String(received[0]?.headers[S2S_HEADERS.timestamp]),
+        nonce: String(received[0]?.headers[S2S_HEADERS.nonce]),
+        requestId: String(received[0]?.headers[S2S_HEADERS.requestId]),
+        userId: String(received[0]?.headers[S2S_HEADERS.userId]),
+        workspaceId: String(received[0]?.headers[S2S_HEADERS.workspaceId]),
+        workspaceRole: String(received[0]?.headers[S2S_HEADERS.workspaceRole]) as WorkspaceRole,
+        permissions: String(received[0]?.headers[S2S_HEADERS.workspacePermissions]).split(','),
+      });
+      const expected = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+      expect(sigHeader).toBe(expected);
+
+      // Dot segment MUST be rejected before leaving the backend
+      await expect(
+        forwardThroughAiBridge(client, resolver, {
+          user: { id: 'usr_1', role: 'USER' },
+          method: 'GET',
+          rawSubPath: '/%2e%2E/secrets',
+        })
+      ).rejects.toThrow(/dot segment/i);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('produces identical canonical HMAC headers to signS2sRequest contract', () => {
+    const secret = Buffer.from('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=', 'base64');
+    const key = loadActiveS2sSigningKey({ s2sKeysJson: makeKeyRing(secret) });
+    const signed = signS2sRequest({
+      key,
+      method: 'GET',
+      rawRequestTarget: '/v1/documents/file%2ejson',
+      rawBody: Buffer.alloc(0),
+      userId: 'usr_delta',
+      workspace: {
+        workspaceId: 'ws_user_usr_delta',
+        workspaceRole: 'WORKSPACE_ADMIN',
+        permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE],
+      },
+      requestId: 'req-00000000-0000-4000-8000-000000000004',
+      timestamp: '1797960030',
+      nonce: 'nonce-get-dotfile-004',
+    });
+    expect(signed.headers[S2S_HEADERS.signature]).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

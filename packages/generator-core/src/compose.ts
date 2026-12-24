@@ -15,6 +15,7 @@ import {
   canonicalizeAndSortPackageJson,
   mergePackageJson,
   resolveAllowedBuildPackages,
+  resolveDeniedBuildPackages,
   type PackageJsonLike,
 } from './mergers/package-json.js';
 import { buildGeneratedReadme } from './mergers/readme.js';
@@ -50,40 +51,72 @@ function shouldIncludeLayerFile(
   unixRel: string,
   config: GeneratorConfig
 ): boolean {
-  if (layerId !== 'integrations/oauth') {
+  if (layerId === 'integrations/oauth') {
+    if (unixRel === 'packages/core/src/providers/google.ts') {
+      return config.hasGoogleOAuth;
+    }
+    if (unixRel === 'packages/core/src/providers/github.ts') {
+      return config.hasGithubOAuth;
+    }
+    if (unixRel.startsWith('packages/database/src/postgres/')) {
+      return config.primaryDatabase === 'postgres';
+    }
+    if (unixRel.startsWith('packages/database/src/mongodb/')) {
+      return config.primaryDatabase === 'mongodb';
+    }
+    if (unixRel === 'apps/api/src/routes/oauth.routes.ts.tmpl') {
+      return config.backend === 'express';
+    }
+    if (unixRel === 'apps/api/src/modules/auth/oauth.controller.ts.tmpl') {
+      return config.backend === 'nestjs';
+    }
     return true;
   }
-  if (unixRel === 'packages/core/src/providers/google.ts') {
-    return config.hasGoogleOAuth;
+
+  if (layerId === 'integrations/ai-backend-bridge') {
+    if (unixRel === 'apps/api/src/ai/express/ai.routes.ts.tmpl') {
+      return config.backend === 'express';
+    }
+    if (unixRel === 'apps/api/src/ai/nestjs/ai.controller.ts.tmpl') {
+      return config.backend === 'nestjs';
+    }
+    return config.aiEnabled;
   }
-  if (unixRel === 'packages/core/src/providers/github.ts') {
-    return config.hasGithubOAuth;
+
+  if (layerId.startsWith('ai/')) {
+    return config.aiEnabled;
   }
-  if (unixRel.startsWith('packages/database/src/postgres/')) {
-    return config.primaryDatabase === 'postgres';
-  }
-  if (unixRel.startsWith('packages/database/src/mongodb/')) {
-    return config.primaryDatabase === 'mongodb';
-  }
-  if (unixRel === 'apps/api/src/routes/oauth.routes.ts.tmpl') {
-    return config.backend === 'express';
-  }
-  if (unixRel === 'apps/api/src/modules/auth/oauth.controller.ts.tmpl') {
-    return config.backend === 'nestjs';
-  }
+
   return true;
 }
 
 function shouldIncludeEnvVar(layerId: string, key: string, config: GeneratorConfig): boolean {
-  if (layerId !== 'integrations/oauth') {
+  if (layerId === 'integrations/oauth') {
+    if (key.startsWith('GOOGLE_')) {
+      return config.hasGoogleOAuth;
+    }
+    if (key.startsWith('GITHUB_')) {
+      return config.hasGithubOAuth;
+    }
     return true;
   }
-  if (key.startsWith('GOOGLE_')) {
-    return config.hasGoogleOAuth;
+
+  if (layerId === 'integrations/ai-contracts' || layerId.startsWith('ai/')) {
+    if (!config.aiEnabled) {
+      return false;
+    }
+    if (key === 'OPENAI_API_KEY') {
+      return config.aiProviders.includes('openai');
+    }
+    if (key === 'ANTHROPIC_API_KEY') {
+      return config.aiProviders.includes('anthropic');
+    }
+    if (key === 'GEMINI_API_KEY') {
+      return config.aiProviders.includes('google-gemini');
+    }
+    return true;
   }
-  if (key.startsWith('GITHUB_')) {
-    return config.hasGithubOAuth;
-  }
+
   return true;
 }
 
@@ -457,17 +490,128 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     }
   }
 
+  // Monorepo + TypeScript AI requires Node ^24.15.0 || ^26.8.1 for ML-KEM raw-key serialization.
+  if (
+    config.aiEnabled &&
+    config.aiRuntime === 'typescript' &&
+    config.structure === 'monorepo' &&
+    fileBuffer.has('package.json')
+  ) {
+    const rawRoot = String(fileBuffer.get('package.json'));
+    const parsedRoot: unknown = JSON.parse(rawRoot);
+    if (typeof parsedRoot === 'object' && parsedRoot !== null && !Array.isArray(parsedRoot)) {
+      const rootPkg: PackageJsonLike = { ...parsedRoot };
+      const existingEngines =
+        typeof rootPkg.engines === 'object' &&
+        rootPkg.engines !== null &&
+        !Array.isArray(rootPkg.engines)
+          ? rootPkg.engines
+          : {};
+      rootPkg.engines = {
+        ...existingEngines,
+        node: '^24.15.0 || ^26.8.1',
+      };
+      fileBuffer.set(
+        'package.json',
+        `${JSON.stringify(canonicalizeAndSortPackageJson(rootPkg), null, 2)}\n`
+      );
+    }
+  }
+
+  // Monorepo + Python AI: tell Vite+ to ignore Python apps/ai-service/** so JS lint/fmt stay clean.
+  if (
+    config.aiEnabled &&
+    config.aiRuntime === 'python' &&
+    config.structure === 'monorepo' &&
+    fileBuffer.has('vite.config.ts')
+  ) {
+    const rawVite = String(fileBuffer.get('vite.config.ts'));
+    fileBuffer.set(
+      'vite.config.ts',
+      rawVite.replaceAll("'.next/**', 'dist/**'", "'.next/**', 'dist/**', 'apps/ai-service/**'")
+    );
+  }
+
   // Synthesize root workspace catalog, .env.example, docker-compose.yml, README, and database/core wiring
   if (Object.keys(catalog).length > 0) {
     fileBuffer.set(
       'pnpm-workspace.yaml',
-      buildWorkspaceYaml(catalog, resolveAllowedBuildPackages(config, 'monorepo'))
+      buildWorkspaceYaml(
+        catalog,
+        resolveAllowedBuildPackages(config, 'monorepo'),
+        resolveDeniedBuildPackages(config, 'monorepo')
+      )
     );
   }
   if (envEntries.length > 0) {
     fileBuffer.set('.env.example', buildEnvExample(envEntries));
   }
   fileBuffer.set('infrastructure/docker-compose.yml', buildDockerCompose(dockerFragments));
+
+  // Monorepo + TypeScript AI: use root Docker build context so workspace:@scope/ai-contracts resolves.
+  if (config.aiEnabled && config.aiRuntime === 'typescript' && config.structure === 'monorepo') {
+    const rawCompose = String(fileBuffer.get('infrastructure/docker-compose.yml'));
+    fileBuffer.set(
+      'infrastructure/docker-compose.yml',
+      rawCompose.replaceAll(
+        'context: ../apps/ai-service\n      dockerfile: Dockerfile',
+        'context: ..\n      dockerfile: apps/ai-service/Dockerfile'
+      )
+    );
+    if (!fileBuffer.has('.dockerignore')) {
+      fileBuffer.set(
+        '.dockerignore',
+        [
+          'node_modules',
+          '**/node_modules',
+          '.next',
+          '**/.next',
+          'dist',
+          '**/dist',
+          '.git',
+          '.env',
+          '.env.*',
+          '!.env.example',
+          '',
+        ].join('\n')
+      );
+    }
+    fileBuffer.set(
+      'apps/ai-service/Dockerfile',
+      [
+        '# Pinned multi-arch digest verified live in Phase 2 (linux/amd64 + linux/arm64, Node v24.24.0)',
+        'FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base',
+        'WORKDIR /workspace',
+        'RUN corepack enable && corepack prepare pnpm@11.29.1 --activate',
+        '',
+        'FROM base AS build',
+        'COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./',
+        'COPY packages/ai-contracts ./packages/ai-contracts',
+        'COPY apps/ai-service ./apps/ai-service',
+        `RUN pnpm install --filter ${config.projectScope}/ai-service...`,
+        `RUN pnpm --filter ${config.projectScope}/ai-service... build`,
+        '',
+        'FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runtime',
+        'WORKDIR /workspace',
+        'ENV NODE_ENV=production',
+        'RUN addgroup -S ai && adduser -S ai -G ai',
+        'COPY --from=build /workspace/package.json ./package.json',
+        'COPY --from=build /workspace/node_modules ./node_modules',
+        'COPY --from=build /workspace/packages/ai-contracts/package.json ./packages/ai-contracts/package.json',
+        'COPY --from=build /workspace/packages/ai-contracts/dist ./packages/ai-contracts/dist',
+        'COPY --from=build /workspace/apps/ai-service/package.json ./apps/ai-service/package.json',
+        'COPY --from=build /workspace/apps/ai-service/node_modules ./apps/ai-service/node_modules',
+        'COPY --from=build /workspace/apps/ai-service/dist ./apps/ai-service/dist',
+        'COPY --from=build /workspace/apps/ai-service/scripts ./apps/ai-service/scripts',
+        'WORKDIR /workspace/apps/ai-service',
+        'USER ai',
+        'EXPOSE 8000',
+        'CMD ["node", "dist/main.js"]',
+        '',
+      ].join('\n')
+    );
+  }
+
   fileBuffer.set('README.md', buildGeneratedReadme(config));
 
   if (fileBuffer.has('packages/database/package.json')) {
@@ -489,7 +633,10 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     for (const [relPath, content] of finalBuffer.entries()) {
       if (typeof content !== 'string') continue;
       if (
-        (relPath === 'frontend/package.json' || relPath === 'backend/package.json') &&
+        (relPath === 'frontend/package.json' ||
+          relPath === 'backend/package.json' ||
+          relPath === 'ai-service/package.json' ||
+          relPath === 'contracts/package.json') &&
         (content.includes('"catalog:"') || content.includes('"workspace:'))
       ) {
         throw new Error(`Unresolved workspace/catalog dependency in ${relPath}`);

@@ -1,0 +1,4 @@
+{
+  "id": "integrations/ai-contracts",
+  "description": "Canonical OpenAPI 3.1 specification, shared error codes, JSON schemas, and cws-s2s-v1 golden signing vectors for the optional AI service foundation"
+}

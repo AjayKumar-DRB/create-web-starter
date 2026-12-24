@@ -1,0 +1,18 @@
+{
+  "id": "ai/runtime-python",
+  "description": "Independent Python AI service (FastAPI, LangChain, LangGraph, Celery, ML-KEM-768 BYOK, transactional outbox, durable cws-s2s-v1 replay store)",
+  "dockerServices": [
+    {
+      "serviceName": "ai-service",
+      "yaml": "  ai-service:\n    build:\n      context: ../apps/ai-service\n      dockerfile: Dockerfile\n    restart: unless-stopped\n    environment:\n      AI_ENV: development\n      AI_HOST: 0.0.0.0\n      AI_PORT: '8000'\n      AI_INSTALLATION_ID: ${AI_INSTALLATION_ID}\n      AI_OPERATIONAL_DB_KIND: {{AI_OPERATIONAL_DB}}\n      AI_VECTOR_DB_KIND: {{AI_VECTOR_DB}}\n      AI_OPERATIONAL_DATABASE_URL: ${AI_OPERATIONAL_DATABASE_URL_DOCKER}\n      AI_VECTOR_DATABASE_URL: ${AI_VECTOR_DATABASE_URL_DOCKER}\n      AI_REDIS_URL: redis://ai-redis:6379\n      AI_S2S_KEYS_JSON: ${AI_S2S_KEYS_JSON}\n      AI_KEY_PROVIDER: ${AI_KEY_PROVIDER:-local-file}\n      AI_LOCAL_KEY_FILES: ${AI_LOCAL_KEY_FILES:-}\n      AI_LOCAL_ACTIVE_KEY_ID: ${AI_LOCAL_ACTIVE_KEY_ID:-}\n      AI_LOCAL_ACTIVE_KEY_VERSION: ${AI_LOCAL_ACTIVE_KEY_VERSION:-1}\n    ports:\n      - '127.0.0.1:${AI_PORT:-{{AI_PORT}}}:8000'\n    depends_on:\n      ai-redis:\n        condition: service_healthy"
+    },
+    {
+      "serviceName": "ai-worker",
+      "yaml": "  ai-worker:\n    build:\n      context: ../apps/ai-service\n      dockerfile: Dockerfile\n    restart: unless-stopped\n    command: ['python', '-m', 'ai_service.worker']\n    environment:\n      AI_ENV: development\n      AI_INSTALLATION_ID: ${AI_INSTALLATION_ID}\n      AI_OPERATIONAL_DB_KIND: {{AI_OPERATIONAL_DB}}\n      AI_VECTOR_DB_KIND: {{AI_VECTOR_DB}}\n      AI_OPERATIONAL_DATABASE_URL: ${AI_OPERATIONAL_DATABASE_URL_DOCKER}\n      AI_VECTOR_DATABASE_URL: ${AI_VECTOR_DATABASE_URL_DOCKER}\n      AI_REDIS_URL: redis://ai-redis:6379\n      AI_KEY_PROVIDER: ${AI_KEY_PROVIDER:-local-file}\n      AI_LOCAL_KEY_FILES: ${AI_LOCAL_KEY_FILES:-}\n      AI_LOCAL_ACTIVE_KEY_ID: ${AI_LOCAL_ACTIVE_KEY_ID:-}\n      AI_LOCAL_ACTIVE_KEY_VERSION: ${AI_LOCAL_ACTIVE_KEY_VERSION:-1}\n    depends_on:\n      ai-redis:\n        condition: service_healthy"
+    },
+    {
+      "serviceName": "ai-migrate",
+      "yaml": "  ai-migrate:\n    profiles: ['migrate']\n    build:\n      context: ../apps/ai-service\n      dockerfile: Dockerfile\n    command: ['python', '-m', 'ai_service.migrate']\n    environment:\n      # Migration-only owner credentials. Never inject S2S keys here.\n      AI_OPERATIONAL_DB_KIND: {{AI_OPERATIONAL_DB}}\n      AI_VECTOR_DB_KIND: {{AI_VECTOR_DB}}\n      AI_OPERATIONAL_MIGRATION_URL: ${AI_OPERATIONAL_MIGRATION_URL_DOCKER}\n      AI_VECTOR_MIGRATION_URL: ${AI_VECTOR_MIGRATION_URL_DOCKER}"
+    }
+  ]
+}

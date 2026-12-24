@@ -1,0 +1,39 @@
+// Code-owned AI provider configuration (generated from CLI choices).
+// Provider enablement lives in source code — never in environment variables.
+// Secrets live exclusively in environment variables or ML-KEM-768-encrypted BYOK rows.
+
+import type { AiProviderId } from '{{PROJECT_SCOPE}}/ai-contracts';
+
+export interface AiStaticConfig {
+  readonly enabledProviders: readonly AiProviderId[];
+  readonly defaultProvider: AiProviderId;
+  readonly modelCacheTtlSeconds: number;
+  readonly requestTimeoutsMs: {
+    readonly modelsDiscovery: number;
+    readonly chatCompletion: number;
+    readonly streamHeartbeat: number;
+    readonly streamTotal: number;
+    readonly byokProbe: number;
+  };
+  readonly maxUploadBytes: number;
+  readonly allowAppKeyFallbackByDefault: boolean;
+}
+
+export const AI_CONFIG: AiStaticConfig = {
+  enabledProviders: [
+    {{#if AI_PROVIDER_OPENAI}}'openai',{{/if}}
+    {{#if AI_PROVIDER_ANTHROPIC}}'anthropic',{{/if}}
+    {{#if AI_PROVIDER_GOOGLE_GEMINI}}'google-gemini',{{/if}}
+  ],
+  defaultProvider: '{{AI_DEFAULT_PROVIDER}}',
+  modelCacheTtlSeconds: 900,
+  requestTimeoutsMs: {
+    modelsDiscovery: 10_000,
+    chatCompletion: 60_000,
+    streamHeartbeat: 15_000,
+    streamTotal: 300_000,
+    byokProbe: 10_000,
+  },
+  maxUploadBytes: 25 * 1024 * 1024,
+  allowAppKeyFallbackByDefault: true,
+};

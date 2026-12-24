@@ -1,0 +1,12 @@
+{
+  "id": "ai/vector-mongodb",
+  "description": "MongoDB Atlas Local overlay for dev/test Vector Search ($vectorSearch via mongot). Production uses Atlas or self-managed mongot.",
+  "dockerServices": [
+    {
+      "serviceName": "mongodb",
+      "override": true,
+      "volumeName": "mongo_data",
+      "yaml": "  mongodb:\n    # Dev/test ONLY (includes mongot for local $vectorSearch). Production: Atlas or self-managed mongot.\n    image: mongodb/mongodb-atlas-local:8.0.8-20261211T091513Z@sha256:d695b461a510be73ed07eefd5c4fd8121d75f7f4e5e7a94040e61062cb26ef92\n    restart: unless-stopped\n    mem_limit: 2g\n    cpus: 2.0\n    ports:\n      - '127.0.0.1:${MONGODB_PORT:-{{MONGODB_PORT}}}:27017'\n    volumes:\n      - mongo_data:/data/db\n      - ./mongo-init/01-ai-users.js:/docker-entrypoint-initdb.d/01-ai-users.js:ro\n    healthcheck:\n      test: ['CMD', 'mongosh', '--eval', 'db.adminCommand(\"ping\")']\n      interval: 10s\n      timeout: 5s\n      retries: 10\n      start_period: 30s"
+    }
+  ]
+}

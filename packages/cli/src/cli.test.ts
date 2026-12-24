@@ -209,4 +209,174 @@ describe('create-web-starter CLI config and flags', () => {
     });
     expect(guardAttempt.status).toBe(1);
   }, 20_000);
+
+  it('validates all AI CLI flags, defaults, and invalid combinations', () => {
+    if (!fs.existsSync(cliDistEntry)) {
+      return;
+    }
+
+    const help = runCli(['--help']);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain('--ai');
+    expect(help.stdout).toContain('--ai-runtime');
+    expect(help.stdout).toContain('--ai-providers');
+    expect(help.stdout).toContain('--ai-default-provider');
+    expect(help.stdout).toContain('--ai-vector-db');
+    expect(help.stdout).toContain('--ai-port');
+    expect(help.stdout).toContain('--ai-redis-port');
+
+    // Valid dry-run with TS AI + single DB (defaults aiVectorDb to postgres)
+    const dryTsAi = runCli([
+      'my-ai-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--no-redis',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'openai,anthropic',
+      '--ai-default-provider',
+      'openai',
+      '--dry-run',
+    ]);
+    expect(dryTsAi.status).toBe(0);
+    expect(dryTsAi.stdout).toContain('ai/ai-redis');
+    expect(dryTsAi.stdout).toContain('ai/runtime-typescript');
+    expect(dryTsAi.stdout).toContain('ai/vector-postgres');
+    expect(dryTsAi.stdout).toContain('integrations/ai-contracts');
+    expect(dryTsAi.stdout).toContain('integrations/ai-backend-bridge');
+
+    // Valid dry-run with Python AI + Separate structure + NestJS
+    const dryPyAiSep = runCli([
+      'my-py-ai',
+      '--structure',
+      'separate',
+      '-b',
+      'nestjs',
+      '-d',
+      'mongodb',
+      '--no-redis',
+      '--ai',
+      '--ai-runtime',
+      'python',
+      '--ai-providers',
+      'google-gemini',
+      '--dry-run',
+    ]);
+    expect(dryPyAiSep.status).toBe(0);
+    expect(dryPyAiSep.stdout).toContain('ai/runtime-python');
+    expect(dryPyAiSep.stdout).toContain('ai/vector-mongodb');
+    expect(dryPyAiSep.stdout).toContain('ai-service/.env.example');
+    expect(dryPyAiSep.stdout).toContain('ai-service/.env.migrate.example');
+
+    // AI option without --ai
+    const aiOptWithoutAi = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--ai-runtime',
+      'python',
+    ]);
+    expect(aiOptWithoutAi.status).toBe(1);
+    expect(aiOptWithoutAi.stderr).toContain('cannot be specified when ai is disabled');
+
+    // Invalid --ai-providers
+    const badProvider = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'cohere',
+    ]);
+    expect(badProvider.status).toBe(1);
+    expect(badProvider.stderr).toContain('cohere');
+    expect(badProvider.stderr).not.toContain('ZodError');
+
+    // --ai-default-provider not in --ai-providers
+    const badDefaultProvider = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'openai',
+      '--ai-default-provider',
+      'anthropic',
+    ]);
+    expect(badDefaultProvider.status).toBe(1);
+    expect(badDefaultProvider.stderr).toContain('anthropic');
+
+    // --ai --database both without --ai-vector-db
+    const missingVectorDb = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'both',
+      '--primary-db',
+      'postgres',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'openai',
+    ]);
+    expect(missingVectorDb.status).toBe(1);
+    expect(missingVectorDb.stderr).toContain('--ai-vector-db');
+
+    // Port collision: aiPort === aiRedisPort
+    const aiPortCollision = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'openai',
+      '--ai-port',
+      '8000',
+      '--ai-redis-port',
+      '8000',
+    ]);
+    expect(aiPortCollision.status).toBe(1);
+    expect(aiPortCollision.stderr).toContain('Duplicate host port 8000');
+
+    // Port collision: aiRedisPort === redisPort
+    const redisCollision = runCli([
+      'my-app',
+      '-b',
+      'express',
+      '-d',
+      'postgres',
+      '--redis',
+      '--redis-port',
+      '6379',
+      '--ai',
+      '--ai-runtime',
+      'typescript',
+      '--ai-providers',
+      'openai',
+      '--ai-redis-port',
+      '6379',
+    ]);
+    expect(redisCollision.status).toBe(1);
+    expect(redisCollision.stderr).toContain('Duplicate host port 6379');
+  }, 20_000);
 });
