@@ -518,6 +518,41 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     }
   }
 
+  // Normalize generated ai.config.ts array syntax when openai is omitted or multiple providers are set.
+  if (
+    config.aiEnabled &&
+    config.aiRuntime === 'typescript' &&
+    fileBuffer.has('apps/ai-service/src/ai.config.ts')
+  ) {
+    const rawAiCfg = String(fileBuffer.get('apps/ai-service/src/ai.config.ts'));
+    fileBuffer.set(
+      'apps/ai-service/src/ai.config.ts',
+      rawAiCfg.replace('enabledProviders: [, ', 'enabledProviders: [')
+    );
+  }
+
+  // Normalize NestJS app.module.ts formatting across all 4 HAS_OAUTH x HAS_AI combinations so Oxfmt passes cleanly.
+  if (config.backend === 'nestjs' && fileBuffer.has('apps/api/src/app.module.ts')) {
+    let appMod = String(fileBuffer.get('apps/api/src/app.module.ts'));
+    if (!config.hasOAuth && !config.aiEnabled) {
+      appMod = appMod
+        .replace(
+          'static register(\n    customContainer?: RuntimeContainer,\n    customEnv?: AppEnv\n  ): DynamicModule {',
+          'static register(customContainer?: RuntimeContainer, customEnv?: AppEnv): DynamicModule {'
+        )
+        .replace(
+          'controllers: [\n        AuthController,\n        ThemeController,\n        HealthController,\n        NotesController,\n      ],',
+          'controllers: [AuthController, ThemeController, HealthController, NotesController],'
+        );
+    } else if (config.hasOAuth && !config.aiEnabled) {
+      appMod = appMod.replace(
+        'controllers: [\n        AuthController,\n        OAuthController,\n        ThemeController,\n        HealthController,\n        NotesController,\n      ],',
+        'controllers: [\n        AuthController,\n        OAuthController,\n        ThemeController,\n        HealthController,\n        NotesController,\n      ],'
+      );
+    }
+    fileBuffer.set('apps/api/src/app.module.ts', appMod);
+  }
+
   // Monorepo + Python AI: tell Vite+ to ignore Python apps/ai-service/** so JS lint/fmt stay clean.
   if (
     config.aiEnabled &&
@@ -528,7 +563,32 @@ export async function generateProject(options: ComposeOptions): Promise<ComposeR
     const rawVite = String(fileBuffer.get('vite.config.ts'));
     fileBuffer.set(
       'vite.config.ts',
-      rawVite.replaceAll("'.next/**', 'dist/**'", "'.next/**', 'dist/**', 'apps/ai-service/**'")
+      rawVite
+        .replace(
+          "ignorePatterns: ['.next/**', 'dist/**', 'generated/**', 'coverage/**', '**/next-env.d.ts'],",
+          [
+            'ignorePatterns: [',
+            "      '.next/**',",
+            "      'dist/**',",
+            "      'apps/ai-service/**',",
+            "      'generated/**',",
+            "      'coverage/**',",
+            "      '**/next-env.d.ts',",
+            '    ],',
+          ].join('\n')
+        )
+        .replace(
+          "ignorePatterns: ['.next/**', 'dist/**', 'generated/**', '**/next-env.d.ts'],",
+          [
+            'ignorePatterns: [',
+            "      '.next/**',",
+            "      'dist/**',",
+            "      'apps/ai-service/**',",
+            "      'generated/**',",
+            "      '**/next-env.d.ts',",
+            '    ],',
+          ].join('\n')
+        )
     );
   }
 

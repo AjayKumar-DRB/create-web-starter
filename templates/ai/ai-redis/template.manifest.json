@@ -17,7 +17,7 @@
     {
       "serviceName": "ai-redis",
       "volumeName": "ai_redis_data",
-      "yaml": "  ai-redis:\n    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe\n    restart: unless-stopped\n    mem_limit: 512m\n    command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--maxmemory', '384mb', '--maxmemory-policy', 'noeviction']\n    ports:\n      - '127.0.0.1:${AI_REDIS_PORT:-{{AI_REDIS_PORT}}}:6379'\n    volumes:\n      - ai_redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+      "yaml": "  ai-redis:\n    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe\n    restart: unless-stopped\n    mem_limit: 512m\n    command:\n      [\n        'redis-server',\n        '--appendonly',\n        'yes',\n        '--appendfsync',\n        'everysec',\n        '--maxmemory',\n        '384mb',\n        '--maxmemory-policy',\n        'noeviction',\n      ]\n    ports:\n      - '127.0.0.1:${AI_REDIS_PORT:-{{AI_REDIS_PORT}}}:6379'\n    volumes:\n      - ai_redis_data:/data\n    healthcheck:\n      test: ['CMD', 'redis-cli', 'ping']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
     }
   ]
 }

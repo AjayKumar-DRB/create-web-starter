@@ -38,15 +38,15 @@ describe('AI Backend S2S Bridge', () => {
     expect(own.permissions).toContain(AI_PERMISSIONS.CREDENTIALS_MANAGE);
     expect(own.permissions).toContain(AI_PERMISSIONS.DATA_DELETE);
 
-    await expect(
-      resolver.resolve({ id: 'admin1', role: 'ADMIN' }, 'ws_user_u1')
-    ).rejects.toThrow(/ownership mismatch/i);
+    await expect(resolver.resolve({ id: 'admin1', role: 'ADMIN' }, 'ws_user_u1')).rejects.toThrow(
+      /ownership mismatch/i
+    );
   });
 
   it('rejects short/placeholder keys and enforces https in production', () => {
-    expect(() => loadActiveS2sSigningKey({ s2sKeysJson: makeKeyRing(crypto.randomBytes(16)) })).toThrow(
-      /32 bytes/
-    );
+    expect(() =>
+      loadActiveS2sSigningKey({ s2sKeysJson: makeKeyRing(crypto.randomBytes(16)) })
+    ).toThrow(/32 bytes/);
     expect(() =>
       loadActiveS2sSigningKey({
         s2sKeysJson: JSON.stringify({
@@ -111,9 +111,7 @@ describe('AI Backend S2S Bridge', () => {
     const resolver = new PersonalWorkspaceResolver();
 
     try {
-      const extracted = extractAiRawTarget(
-        '/api/v1/ai/documents/file%2ejson?tag=b&tag=a&empty='
-      );
+      const extracted = extractAiRawTarget('/api/v1/ai/documents/file%2ejson?tag=b&tag=a&empty=');
       expect(extracted.rawRequestTarget).toBe('/v1/documents/file%2ejson?tag=b&tag=a&empty=');
 
       const res = await forwardThroughAiBridge(client, resolver, {

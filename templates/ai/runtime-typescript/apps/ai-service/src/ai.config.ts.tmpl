@@ -20,11 +20,7 @@ export interface AiStaticConfig {
 }
 
 export const AI_CONFIG: AiStaticConfig = {
-  enabledProviders: [
-    {{#if AI_PROVIDER_OPENAI}}'openai',{{/if}}
-    {{#if AI_PROVIDER_ANTHROPIC}}'anthropic',{{/if}}
-    {{#if AI_PROVIDER_GOOGLE_GEMINI}}'google-gemini',{{/if}}
-  ],
+  enabledProviders: [{{#if AI_PROVIDER_OPENAI}}'openai'{{/if}}{{#if AI_PROVIDER_ANTHROPIC}}, 'anthropic'{{/if}}{{#if AI_PROVIDER_GOOGLE_GEMINI}}, 'google-gemini'{{/if}}],
   defaultProvider: '{{AI_DEFAULT_PROVIDER}}',
   modelCacheTtlSeconds: 900,
   requestTimeoutsMs: {

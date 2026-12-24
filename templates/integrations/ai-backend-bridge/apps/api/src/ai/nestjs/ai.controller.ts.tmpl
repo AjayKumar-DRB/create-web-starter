@@ -44,7 +44,11 @@ function getRawBodyBuffer(req: NestAuthenticatedRequest): Buffer {
 
 function sendProxiedResponse(
   res: Response,
-  upstream: { statusCode: number; headers: Record<string, string | string[] | undefined>; body: Buffer }
+  upstream: {
+    statusCode: number;
+    headers: Record<string, string | string[] | undefined>;
+    body: Buffer;
+  }
 ): void {
   const ct = upstream.headers['content-type'];
   if (typeof ct === 'string') {

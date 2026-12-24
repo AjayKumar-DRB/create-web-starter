@@ -2,20 +2,14 @@ import { Router, type Response } from 'express';
 import { AI_PERMISSIONS } from '{{PROJECT_SCOPE}}/ai-contracts';
 import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
 import type { AuthService } from '{{PROJECT_SCOPE}}/core';
-import {
-  type AuthenticatedRequest,
-  createRequireAuth,
-} from '../../security/middleware.js';
+import { type AuthenticatedRequest, createRequireAuth } from '../../security/middleware.js';
 import type { AiS2sClient } from '../ai-client.js';
 import {
   AI_BRIDGE_PERMISSIONS,
   extractAiRawTarget,
   forwardThroughAiBridge,
 } from '../bridge-handlers.js';
-import {
-  type WorkspaceContextResolver,
-  assertBridgePermission,
-} from '../workspace-resolver.js';
+import { type WorkspaceContextResolver, assertBridgePermission } from '../workspace-resolver.js';
 
 function getRawBodyBuffer(req: AuthenticatedRequest): Buffer {
   const maybeRaw = (req as unknown as { rawBody?: unknown }).rawBody;
@@ -31,7 +25,11 @@ function getRawBodyBuffer(req: AuthenticatedRequest): Buffer {
 
 function sendProxiedResponse(
   res: Response,
-  upstream: { statusCode: number; headers: Record<string, string | string[] | undefined>; body: Buffer }
+  upstream: {
+    statusCode: number;
+    headers: Record<string, string | string[] | undefined>;
+    body: Buffer;
+  }
 ): void {
   const ct = upstream.headers['content-type'];
   if (typeof ct === 'string') {
@@ -86,11 +84,7 @@ export function createAiBridgeRouter(params: {
 
   // --- Runtime Model Settings ---
   router.get('/settings/models', requireAuth, forward({}));
-  router.put(
-    '/settings/models',
-    requireAuth,
-    forward({ requiredRole: 'WORKSPACE_ADMIN' })
-  );
+  router.put('/settings/models', requireAuth, forward({ requiredRole: 'WORKSPACE_ADMIN' }));
 
   // --- Dynamic Model Discovery (preserves raw query string verbatim) ---
   router.get('/models', requireAuth, forward({}));
@@ -127,11 +121,7 @@ export function createAiBridgeRouter(params: {
 
   // --- Vector Indexes ---
   router.get('/vector-indexes', requireAuth, forward({}));
-  router.post(
-    '/vector-indexes',
-    requireAuth,
-    forward({ requiredRole: 'WORKSPACE_ADMIN' })
-  );
+  router.post('/vector-indexes', requireAuth, forward({ requiredRole: 'WORKSPACE_ADMIN' }));
   router.post(
     '/vector-indexes/:id/activate',
     requireAuth,
