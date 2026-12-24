@@ -1,0 +1,12 @@
+{
+  "id": "ai/vector-postgres",
+  "description": "PostgreSQL + pgvector overlay (digest-pinned 0.8.7-pg17, shm_size 1g, isolated ai_op/ai_vec/extensions schemas and least-privilege roles)",
+  "dockerServices": [
+    {
+      "serviceName": "postgres",
+      "override": true,
+      "volumeName": "postgres_data",
+      "yaml": "  postgres:\n    image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd\n    restart: unless-stopped\n    shm_size: 1g\n    environment:\n      POSTGRES_USER: postgres\n      POSTGRES_PASSWORD: postgres\n      POSTGRES_DB: {{PROJECT_NAME}}\n    ports:\n      - '127.0.0.1:${POSTGRES_PORT:-{{POSTGRES_PORT}}}:5432'\n    volumes:\n      - postgres_data:/var/lib/postgresql/data\n      - ./pg-init/01-ai-roles.sql:/docker-entrypoint-initdb.d/01-ai-roles.sql:ro\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U postgres -d {{PROJECT_NAME}}']\n      interval: 5s\n      timeout: 5s\n      retries: 5"
+    }
+  ]
+}

@@ -30,6 +30,13 @@ export function resolveLayerIds(config: GeneratorConfig): string[] {
   if (config.hasOAuth) {
     layers.push('integrations/oauth');
   }
+  if (config.aiEnabled) {
+    layers.push('integrations/ai-contracts');
+    layers.push('integrations/ai-backend-bridge');
+    layers.push('ai/ai-redis');
+    layers.push(config.aiVectorDatabase === 'mongodb' ? 'ai/vector-mongodb' : 'ai/vector-postgres');
+    layers.push(config.aiRuntime === 'python' ? 'ai/runtime-python' : 'ai/runtime-typescript');
+  }
 
   return layers;
 }

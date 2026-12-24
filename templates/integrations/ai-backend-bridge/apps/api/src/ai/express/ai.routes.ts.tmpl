@@ -1,0 +1,191 @@
+import { Router, type Response } from 'express';
+import { AI_PERMISSIONS } from '{{PROJECT_SCOPE}}/ai-contracts';
+import type { AppEnv } from '{{PROJECT_SCOPE}}/config';
+import type { AuthService } from '{{PROJECT_SCOPE}}/core';
+import { type AuthenticatedRequest, createRequireAuth } from '../../security/middleware.js';
+import type { AiS2sClient } from '../ai-client.js';
+import {
+  AI_BRIDGE_PERMISSIONS,
+  extractAiRawTarget,
+  forwardThroughAiBridge,
+} from '../bridge-handlers.js';
+import { type WorkspaceContextResolver, assertBridgePermission } from '../workspace-resolver.js';
+
+function getRawBodyBuffer(req: AuthenticatedRequest): Buffer {
+  const maybeRaw = (req as unknown as { rawBody?: unknown }).rawBody;
+  if (Buffer.isBuffer(maybeRaw)) return maybeRaw;
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE') {
+    return Buffer.alloc(0);
+  }
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body as object).length > 0) {
+    return Buffer.from(JSON.stringify(req.body), 'utf8');
+  }
+  return Buffer.alloc(0);
+}
+
+function sendProxiedResponse(
+  res: Response,
+  upstream: {
+    statusCode: number;
+    headers: Record<string, string | string[] | undefined>;
+    body: Buffer;
+  }
+): void {
+  const ct = upstream.headers['content-type'];
+  if (typeof ct === 'string') {
+    res.setHeader('Content-Type', ct);
+  }
+  res.status(upstream.statusCode).send(upstream.body);
+}
+
+/**
+ * Browser-facing Express 5 AI Bridge router mounted at `/api/v1/ai`.
+ *
+ * Security model (Rev. 5.3 Section E.5):
+ * - Browser -> Express validates opaque DB session + Origin/Fetch Metadata + X-CSRF-Token
+ *   (via global createOriginAndCsrfMiddleware + createRequireAuth).
+ * - Express -> AI service strips all browser/CSRF/identity headers and signs strictly
+ *   with cws-s2s-v1 over low-level HTTP/1.1 node:http / node:https.
+ */
+export function createAiBridgeRouter(params: {
+  authService: AuthService;
+  env: AppEnv;
+  aiClient: AiS2sClient;
+  workspaceResolver: WorkspaceContextResolver;
+}): Router {
+  const router = Router();
+  const requireAuth = createRequireAuth(params.authService, params.env);
+
+  const forward = (opts: {
+    requiredRole?: 'WORKSPACE_ADMIN' | 'WORKSPACE_MEMBER';
+    requiredPermission?: string;
+    workspaceParam?: string;
+  }) => {
+    return async (req: AuthenticatedRequest, res: Response) => {
+      const { rawSubPath, rawQuery } = extractAiRawTarget(req.originalUrl);
+      const requestedWorkspaceId = opts.workspaceParam
+        ? String((req.params as Record<string, string | undefined>)[opts.workspaceParam] ?? '')
+        : undefined;
+      const upstream = await forwardThroughAiBridge(params.aiClient, params.workspaceResolver, {
+        user: { id: req.auth!.user.id, role: req.auth!.user.role },
+        method: req.method,
+        rawSubPath,
+        rawQuery,
+        rawBody: getRawBodyBuffer(req),
+        contentType: req.get('content-type'),
+        incomingHeaders: req.headers,
+        requestedWorkspaceId,
+        requiredRole: opts.requiredRole,
+        requiredPermission: opts.requiredPermission,
+      });
+      sendProxiedResponse(res, upstream);
+    };
+  };
+
+  // --- Runtime Model Settings ---
+  router.get('/settings/models', requireAuth, forward({}));
+  router.put('/settings/models', requireAuth, forward({ requiredRole: 'WORKSPACE_ADMIN' }));
+
+  // --- Dynamic Model Discovery (preserves raw query string verbatim) ---
+  router.get('/models', requireAuth, forward({}));
+
+  // --- Chat & SSE Streaming ---
+  router.post('/chat/completions', requireAuth, forward({}));
+  router.post('/chat/stream', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const workspace = await params.workspaceResolver.resolve({
+      id: req.auth!.user.id,
+      role: req.auth!.user.role,
+    });
+    const { rawRequestTarget } = extractAiRawTarget(req.originalUrl);
+    await params.aiClient.proxySse(
+      {
+        method: 'POST',
+        rawRequestTarget,
+        rawBody: getRawBodyBuffer(req),
+        contentType: req.get('content-type'),
+        userId: req.auth!.user.id,
+        workspace,
+        incomingHeaders: req.headers,
+      },
+      {
+        writeHead: (code, hdrs) => res.writeHead(code, hdrs),
+        write: (chunk) => res.write(chunk),
+        end: () => res.end(),
+        get writableEnded() {
+          return res.writableEnded;
+        },
+        onClose: (cb) => req.on('close', cb),
+      }
+    );
+  });
+
+  // --- Vector Indexes ---
+  router.get('/vector-indexes', requireAuth, forward({}));
+  router.post('/vector-indexes', requireAuth, forward({ requiredRole: 'WORKSPACE_ADMIN' }));
+  router.post(
+    '/vector-indexes/:id/activate',
+    requireAuth,
+    forward({ requiredRole: 'WORKSPACE_ADMIN' })
+  );
+
+  // --- Embeddings & RAG ---
+  router.post('/embeddings', requireAuth, forward({}));
+  router.post('/rag/retrieve', requireAuth, forward({}));
+
+  // --- Documents & Lifecycle ---
+  router.post('/documents', requireAuth, forward({}));
+  router.get('/documents/:id', requireAuth, forward({}));
+  router.delete('/documents/:id', requireAuth, forward({}));
+  router.delete(
+    '/workspaces/:id/data',
+    requireAuth,
+    forward({
+      workspaceParam: 'id',
+      requiredPermission: AI_BRIDGE_PERMISSIONS.WORKSPACE_DATA_PURGE,
+    })
+  );
+
+  // --- Agents & Workflows ---
+  router.post('/agents/runs', requireAuth, forward({}));
+  router.post('/workflows/runs', requireAuth, forward({}));
+  router.post('/workflows/runs/:id/resume', requireAuth, forward({}));
+
+  // --- Jobs ---
+  router.get('/jobs/:id', requireAuth, forward({}));
+
+  // --- BYOK Credentials (ALL require ai.credentials.manage incl. GET list — Rev. 5.3) ---
+  router.get('/credentials', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const workspace = await params.workspaceResolver.resolve({
+      id: req.auth!.user.id,
+      role: req.auth!.user.role,
+    });
+    assertBridgePermission(workspace, AI_PERMISSIONS.CREDENTIALS_MANAGE);
+    const { rawSubPath, rawQuery } = extractAiRawTarget(req.originalUrl);
+    const upstream = await forwardThroughAiBridge(params.aiClient, params.workspaceResolver, {
+      user: { id: req.auth!.user.id, role: req.auth!.user.role },
+      method: 'GET',
+      rawSubPath,
+      rawQuery,
+      incomingHeaders: req.headers,
+      requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_LIST,
+    });
+    sendProxiedResponse(res, upstream);
+  });
+  router.put(
+    '/credentials/:provider',
+    requireAuth,
+    forward({ requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE })
+  );
+  router.post(
+    '/credentials/:provider/test',
+    requireAuth,
+    forward({ requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE })
+  );
+  router.delete(
+    '/credentials/:provider',
+    requireAuth,
+    forward({ requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE })
+  );
+
+  return router;
+}

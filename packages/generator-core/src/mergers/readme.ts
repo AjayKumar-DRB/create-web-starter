@@ -14,6 +14,14 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
     mongodbPort,
     redis,
     redisPort,
+    aiEnabled,
+    aiRuntime,
+    aiProviders,
+    aiDefaultProvider,
+    aiOperationalDatabase,
+    aiVectorDatabase,
+    aiPort,
+    aiRedisPort,
     oauthProviders,
     hasOAuth,
     hasGoogleOAuth,
@@ -39,6 +47,14 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
     `- **Backend:** ${backendLabel} (TypeScript)`,
     `- **Databases:** ${dbSummary}`,
     `- **Redis:** ${redis ? `enabled (port \`${redisPort}\`)` : 'disabled (in-memory rate limit fallback)'}`,
+    ...(aiEnabled
+      ? [
+          `- **AI Service:** ${aiRuntime === 'python' ? 'Python (FastAPI + LangChain/LangGraph + Celery)' : 'TypeScript (Fastify 5 + LangChain.js/LangGraph.js + BullMQ)'} on port \`${aiPort}\``,
+          `- **AI Providers:** ${aiProviders.join(', ')} (default: \`${aiDefaultProvider}\`)`,
+          `- **AI Persistence:** operational \`${aiOperationalDatabase}\` (\`ai_op\`), vector \`${aiVectorDatabase}\` (\`ai_vec\`)`,
+          `- **Dedicated AI Redis:** enabled unconditionally (host \`redis://127.0.0.1:${aiRedisPort}\` / Compose \`redis://ai-redis:6379\`, AOF + \`noeviction\`)`,
+        ]
+      : []),
     ...(hasOAuth
       ? [
           `- **Social Sign-In:** ${oauthProviders
@@ -47,7 +63,9 @@ export function buildGeneratedReadme(config: GeneratorConfig): string {
         ]
       : []),
     '- **Tooling:** Vite+ (`vp check`, `vp test`, `vp run`)',
-    '- **Runtime Policy:** Node.js `^22.21.0 || ^24.10.0 || ^26.0.0` (`.node-version`: `24.24.0`), `pnpm@11.29.1`',
+    aiEnabled && aiRuntime === 'typescript' && !isSeparate
+      ? '- **Runtime Policy:** Node.js `^24.15.0 || ^26.8.1` (`.node-version`: `24.24.0`, required for ML-KEM-768 raw-key serialization), `pnpm@11.29.1`'
+      : '- **Runtime Policy:** Node.js `^22.21.0 || ^24.10.0 || ^26.0.0` (`.node-version`: `24.24.0`), `pnpm@11.29.1`',
     '',
     '### Monorepo vs Separate Structure',
     '',

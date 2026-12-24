@@ -5,13 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { spinner } from '@clack/prompts';
 import { generateProject, inspectTargetDir } from '@web-starter/generator-core';
 import {
+  AiProviderSchema,
+  AiRuntimeSchema,
   BackendFrameworkSchema,
   DatabaseOptionSchema,
   FrontendFrameworkSchema,
+  type AiProvider,
   type OAuthProvider,
   PortSchema,
   PrimaryDatabaseSchema,
   ProjectStructureSchema,
+  parseAiProvidersSelection,
   parseOAuthSelection,
   resolveGeneratorConfig,
 } from '@web-starter/schemas';
@@ -37,6 +41,19 @@ const KNOWN_ARG_KEYS = new Set([
   'postgresPort',
   'mongodb-port',
   'mongodbPort',
+  'ai',
+  'ai-runtime',
+  'aiRuntime',
+  'ai-providers',
+  'aiProviders',
+  'ai-default-provider',
+  'aiDefaultProvider',
+  'ai-vector-db',
+  'aiVectorDb',
+  'ai-port',
+  'aiPort',
+  'ai-redis-port',
+  'aiRedisPort',
   'redis',
   'redis-port',
   'redisPort',
@@ -145,7 +162,7 @@ function readCliVersion(): string {
   } catch {
     // Fallback if package.json is unavailable
   }
-  return '0.1.3';
+  return '0.2.0';
 }
 
 const main = defineCommand({
@@ -190,6 +207,34 @@ const main = defineCommand({
     'mongodb-port': {
       type: 'string',
       description: 'MongoDB host port (default: 27017)',
+    },
+    ai: {
+      type: 'boolean',
+      description: 'Enable independent AI service foundation (--ai / --no-ai)',
+    },
+    'ai-runtime': {
+      type: 'string',
+      description: 'AI service runtime (typescript | python)',
+    },
+    'ai-providers': {
+      type: 'string',
+      description: 'Enabled AI providers, comma-separated (openai,anthropic,google-gemini)',
+    },
+    'ai-default-provider': {
+      type: 'string',
+      description: 'Default AI provider (must be in --ai-providers)',
+    },
+    'ai-vector-db': {
+      type: 'string',
+      description: 'Vector database when database=both (postgres | mongodb)',
+    },
+    'ai-port': {
+      type: 'string',
+      description: 'AI service host port (default: 8000)',
+    },
+    'ai-redis-port': {
+      type: 'string',
+      description: 'Dedicated AI Redis host port (default: 6380)',
     },
     redis: {
       type: 'boolean',
@@ -241,6 +286,31 @@ const main = defineCommand({
         args['postgres-port']
       );
       const parsedMongodbPort = parseOptionFlag('--mongodb-port', PortSchema, args['mongodb-port']);
+      const parsedAiRuntime = parseOptionFlag('--ai-runtime', AiRuntimeSchema, args['ai-runtime']);
+      const parsedAiDefaultProvider = parseOptionFlag(
+        '--ai-default-provider',
+        AiProviderSchema,
+        args['ai-default-provider']
+      );
+      const parsedAiVectorDb = parseOptionFlag(
+        '--ai-vector-db',
+        PrimaryDatabaseSchema,
+        args['ai-vector-db']
+      );
+      const parsedAiPort = parseOptionFlag('--ai-port', PortSchema, args['ai-port']);
+      const parsedAiRedisPort = parseOptionFlag(
+        '--ai-redis-port',
+        PortSchema,
+        args['ai-redis-port']
+      );
+      let parsedAiProviders: AiProvider[] | undefined;
+      if (args['ai-providers'] !== undefined) {
+        try {
+          parsedAiProviders = parseAiProvidersSelection(args['ai-providers']);
+        } catch (err) {
+          throw new CliUsageError(formatFriendlyError(err));
+        }
+      }
       const parsedRedisPort = parseOptionFlag('--redis-port', PortSchema, args['redis-port']);
       let parsedOAuth: OAuthProvider[] | undefined;
       if (args.oauth !== undefined) {
@@ -266,7 +336,8 @@ const main = defineCommand({
         args.projectName &&
         parsedBackend &&
         parsedDatabase &&
-        (parsedDatabase !== 'both' || parsedPrimaryDb)
+        (parsedDatabase !== 'both' || parsedPrimaryDb) &&
+        (!args.ai || parsedDatabase !== 'both' || parsedAiVectorDb)
       );
 
       if (!hasAllRequiredFlags && !process.stdin.isTTY) {
@@ -276,6 +347,9 @@ const main = defineCommand({
         if (!parsedDatabase) missing.push('--database <postgres|mongodb|both>');
         if (parsedDatabase === 'both' && !parsedPrimaryDb) {
           missing.push('--primary-db <postgres|mongodb>');
+        }
+        if (args.ai && parsedDatabase === 'both' && !parsedAiVectorDb) {
+          missing.push('--ai-vector-db <postgres|mongodb>');
         }
         throw new CliUsageError(
           `Incomplete arguments in non-interactive mode. Missing: ${missing.join(', ')}. Run with --help for usage.`
@@ -292,6 +366,13 @@ const main = defineCommand({
             primaryDatabase: parsedPrimaryDb,
             postgresPort: parsedPostgresPort ?? 5432,
             mongodbPort: parsedMongodbPort ?? 27017,
+            ai: args.ai ?? false,
+            aiRuntime: parsedAiRuntime,
+            aiProviders: parsedAiProviders,
+            aiDefaultProvider: parsedAiDefaultProvider,
+            aiVectorDatabase: parsedAiVectorDb,
+            aiPort: parsedAiPort,
+            aiRedisPort: parsedAiRedisPort,
             redis: args.redis ?? false,
             redisPort: parsedRedisPort ?? 6379,
             oauth: parsedOAuth ?? [],
@@ -308,6 +389,13 @@ const main = defineCommand({
             primaryDb: parsedPrimaryDb,
             postgresPort: parsedPostgresPort,
             mongodbPort: parsedMongodbPort,
+            ai: args.ai,
+            aiRuntime: parsedAiRuntime,
+            aiProviders: parsedAiProviders,
+            aiDefaultProvider: parsedAiDefaultProvider,
+            aiVectorDb: parsedAiVectorDb,
+            aiPort: parsedAiPort,
+            aiRedisPort: parsedAiRedisPort,
             redis: args.redis,
             redisPort: parsedRedisPort,
             oauth: parsedOAuth,
@@ -377,6 +465,9 @@ const main = defineCommand({
           if (config.structure === 'separate') {
             await runPnpmInstall(path.join(targetDir, 'backend'));
             await runPnpmInstall(path.join(targetDir, 'frontend'));
+            if (config.aiEnabled && config.aiRuntime === 'typescript') {
+              await runPnpmInstall(path.join(targetDir, 'ai-service'));
+            }
           } else {
             await runPnpmInstall(targetDir);
           }
@@ -389,7 +480,9 @@ const main = defineCommand({
           console.warn(
             pc.yellow(
               config.structure === 'separate'
-                ? 'You can retry manually with `pnpm --dir backend install && pnpm --dir frontend install`.'
+                ? config.aiEnabled && config.aiRuntime === 'typescript'
+                  ? 'You can retry manually with `pnpm --dir backend install && pnpm --dir frontend install && pnpm --dir ai-service install`.'
+                  : 'You can retry manually with `pnpm --dir backend install && pnpm --dir frontend install`.'
                 : 'You can retry manually with `pnpm install`.'
             )
           );
@@ -409,6 +502,8 @@ const main = defineCommand({
           installed,
           hasPostgres: config.hasPostgres,
           oauthProviders: config.oauthProviders,
+          aiEnabled: config.aiEnabled,
+          aiRuntime: config.aiRuntime ?? undefined,
         });
       }
     } catch (err) {

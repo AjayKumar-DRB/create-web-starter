@@ -1,0 +1,173 @@
+{
+  "protocol": "cws-s2s-v1",
+  "note": "Test-only golden signing vectors computed with HMAC-SHA-256. Never use testSecretBase64 in production.",
+  "testSecretBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "validVectors": [
+    {
+      "id": "get-repeated-query-and-empty-value",
+      "description": "GET empty body with repeated query parameters and empty parameter value preserved verbatim",
+      "input": {
+        "keyId": "s2s-test-2026",
+        "keyVersion": 1,
+        "method": "GET",
+        "rawRequestTarget": "/v1/models?tag=b&tag=a&empty=&provider=openai",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "timestamp": "1797960000",
+        "nonce": "nonce-get-repeated-001",
+        "requestId": "req-00000000-0000-4000-8000-000000000001",
+        "userId": "usr_alpha",
+        "workspaceId": "ws_user_usr_alpha",
+        "workspaceRole": "WORKSPACE_ADMIN",
+        "permissions": ["ai.data.delete", "ai.credentials.manage"],
+        "rawBody": ""
+      },
+      "expected": {
+        "canonicalHex": "0000000a6377732d7332732d76310000000d7332732d746573742d323032360000000131000000034745540000002d2f76312f6d6f64656c733f7461673d62267461673d6126656d7074793d2670726f76696465723d6f70656e616900000040653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350000000a31373937393630303030000000166e6f6e63652d6765742d72657065617465642d303031000000287265712d30303030303030302d303030302d343030302d383030302d303030303030303030303031000000097573725f616c7068610000001177735f757365725f7573725f616c7068610000000f574f524b53504143455f41444d494e0000002461692e63726564656e7469616c732e6d616e6167652c61692e646174612e64656c657465",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "signatureHex": "bf4c7235e8bb83c67d5421f6ff7aa56c4156f4ce3c52faab9f71c79b99d9056a"
+      }
+    },
+    {
+      "id": "post-json-trailing-slash",
+      "description": "POST JSON body with trailing slash preserved verbatim",
+      "input": {
+        "keyId": "s2s-test-2026",
+        "keyVersion": 2,
+        "method": "POST",
+        "rawRequestTarget": "/v1/chat/completions/",
+        "bodySha256Hex": "611b2d850cc04771bb08502d1e6340555719b8b8e1599fac354e85a7df7d13dc",
+        "timestamp": "1797960010",
+        "nonce": "nonce-post-slash-002",
+        "requestId": "req-00000000-0000-4000-8000-000000000002",
+        "userId": "usr_beta",
+        "workspaceId": "ws_user_usr_beta",
+        "workspaceRole": "WORKSPACE_MEMBER",
+        "permissions": [],
+        "rawBody": "{\"provider\":\"openai\",\"model\":\"gpt-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+      },
+      "expected": {
+        "canonicalHex": "0000000a6377732d7332732d76310000000d7332732d746573742d32303236000000013200000004504f5354000000152f76312f636861742f636f6d706c6574696f6e732f00000040363131623264383530636330343737316262303835303264316536333430353535373139623862386531353939666163333534653835613764663764313364630000000a31373937393630303130000000146e6f6e63652d706f73742d736c6173682d303032000000287265712d30303030303030302d303030302d343030302d383030302d303030303030303030303032000000087573725f626574610000001077735f757365725f7573725f6265746100000010574f524b53504143455f4d454d42455200000000",
+        "bodySha256Hex": "611b2d850cc04771bb08502d1e6340555719b8b8e1599fac354e85a7df7d13dc",
+        "signatureHex": "5e5302776cc06426d2f3060e15f330010ee929ab806f8649999e9709f5bc1bac"
+      }
+    },
+    {
+      "id": "get-percent-encoded-delimiters",
+      "description": "GET with percent-encoded delimiters preserved without decoding or sorting",
+      "input": {
+        "keyId": "s2s-test-2026",
+        "keyVersion": 1,
+        "method": "GET",
+        "rawRequestTarget": "/v1/documents/doc%2F01?filter=a%26b%3Dc&label=hello%20world",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "timestamp": "1797960020",
+        "nonce": "nonce-get-delim-003",
+        "requestId": "req-00000000-0000-4000-8000-000000000003",
+        "userId": "usr_gamma",
+        "workspaceId": "ws_user_usr_gamma",
+        "workspaceRole": "WORKSPACE_ADMIN",
+        "permissions": ["ai.credentials.manage"],
+        "rawBody": ""
+      },
+      "expected": {
+        "canonicalHex": "0000000a6377732d7332732d76310000000d7332732d746573742d323032360000000131000000034745540000003b2f76312f646f63756d656e74732f646f6325324630313f66696c7465723d612532366225334463266c6162656c3d68656c6c6f253230776f726c6400000040653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350000000a31373937393630303230000000136e6f6e63652d6765742d64656c696d2d303033000000287265712d30303030303030302d303030302d343030302d383030302d303030303030303030303033000000097573725f67616d6d610000001177735f757365725f7573725f67616d6d610000000f574f524b53504143455f41444d494e0000001561692e63726564656e7469616c732e6d616e616765",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "signatureHex": "4f7de0ba70cccdeee3fad6e7767a9428c06c6403d6d9d1b93047527c5385f97e"
+      }
+    },
+    {
+      "id": "get-ordinary-encoded-dot-in-filename",
+      "description": "GET with ordinary encoded dot inside non-dot segment (/file%2ejson) must be accepted verbatim",
+      "input": {
+        "keyId": "s2s-test-2026",
+        "keyVersion": 1,
+        "method": "GET",
+        "rawRequestTarget": "/v1/documents/file%2ejson",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "timestamp": "1797960030",
+        "nonce": "nonce-get-dotfile-004",
+        "requestId": "req-00000000-0000-4000-8000-000000000004",
+        "userId": "usr_delta",
+        "workspaceId": "ws_user_usr_delta",
+        "workspaceRole": "WORKSPACE_ADMIN",
+        "permissions": ["ai.credentials.manage", "ai.credentials.manage"],
+        "rawBody": ""
+      },
+      "expected": {
+        "canonicalHex": "0000000a6377732d7332732d76310000000d7332732d746573742d32303236000000013100000003474554000000192f76312f646f63756d656e74732f66696c652532656a736f6e00000040653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350000000a31373937393630303330000000156e6f6e63652d6765742d646f7466696c652d303034000000287265712d30303030303030302d303030302d343030302d383030302d303030303030303030303034000000097573725f64656c74610000001177735f757365725f7573725f64656c74610000000f574f524b53504143455f41444d494e0000001561692e63726564656e7469616c732e6d616e616765",
+        "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "signatureHex": "600bb756d0a1fd2913853704dab090c92edd03bfdcbb125efa4d09632eb7add9"
+      }
+    }
+  ],
+  "rejectedRequestTargets": [
+    {
+      "target": "/v1/.",
+      "reason": "literal-single-dot-segment"
+    },
+    {
+      "target": "/v1/..",
+      "reason": "literal-double-dot-segment"
+    },
+    {
+      "target": "/v1/./models",
+      "reason": "literal-single-dot-mid-segment"
+    },
+    {
+      "target": "/v1/../secrets",
+      "reason": "literal-double-dot-mid-segment"
+    },
+    {
+      "target": "/v1/%2e/models",
+      "reason": "encoded-single-dot-lower"
+    },
+    {
+      "target": "/v1/%2E/models",
+      "reason": "encoded-single-dot-upper"
+    },
+    {
+      "target": "/v1/.%2e/secrets",
+      "reason": "mixed-literal-encoded-dot-segment"
+    },
+    {
+      "target": "/v1/%2e./secrets",
+      "reason": "mixed-encoded-literal-dot-segment"
+    },
+    {
+      "target": "/v1/%2e%2E/secrets",
+      "reason": "mixed-case-encoded-double-dot-segment"
+    },
+    {
+      "target": "/v1/a\\b",
+      "reason": "literal-backslash"
+    },
+    {
+      "target": "/v1/a%5cb",
+      "reason": "encoded-backslash-lower"
+    },
+    {
+      "target": "/v1/a%5Cb",
+      "reason": "encoded-backslash-upper"
+    },
+    {
+      "target": "/v1/models#frag",
+      "reason": "fragment-present"
+    },
+    {
+      "target": "http://ai-service:8000/v1/models",
+      "reason": "non-origin-form"
+    },
+    {
+      "target": "/v1/has space",
+      "reason": "raw-space"
+    },
+    {
+      "target": "/v1/café",
+      "reason": "non-ascii"
+    },
+    {
+      "target": "/v1/a\u0000b",
+      "reason": "control-char"
+    }
+  ]
+}

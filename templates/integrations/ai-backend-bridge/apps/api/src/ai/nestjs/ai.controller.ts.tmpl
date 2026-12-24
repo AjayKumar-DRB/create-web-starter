@@ -1,0 +1,341 @@
+import {
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Param,
+  Post,
+  Put,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import type { UserDto } from '{{PROJECT_SCOPE}}/validation';
+import {
+  CurrentAuth,
+  type NestAuthenticatedRequest,
+  SessionAuthGuard,
+} from '../../security/guards.js';
+import type { AiS2sClient } from '../ai-client.js';
+import {
+  AI_BRIDGE_PERMISSIONS,
+  extractAiRawTarget,
+  forwardThroughAiBridge,
+} from '../bridge-handlers.js';
+import type { WorkspaceContextResolver } from '../workspace-resolver.js';
+
+export const AI_BRIDGE_TOKENS = {
+  AI_CLIENT: 'AI_S2S_CLIENT',
+  WORKSPACE_RESOLVER: 'AI_WORKSPACE_RESOLVER',
+} as const;
+
+function getRawBodyBuffer(req: NestAuthenticatedRequest): Buffer {
+  const maybeRaw = (req as unknown as { rawBody?: unknown }).rawBody;
+  if (Buffer.isBuffer(maybeRaw)) return maybeRaw;
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE') {
+    return Buffer.alloc(0);
+  }
+  if (req.body && typeof req.body === 'object' && Object.keys(req.body as object).length > 0) {
+    return Buffer.from(JSON.stringify(req.body), 'utf8');
+  }
+  return Buffer.alloc(0);
+}
+
+function sendProxiedResponse(
+  res: Response,
+  upstream: {
+    statusCode: number;
+    headers: Record<string, string | string[] | undefined>;
+    body: Buffer;
+  }
+): void {
+  const ct = upstream.headers['content-type'];
+  if (typeof ct === 'string') {
+    res.setHeader('Content-Type', ct);
+  }
+  res.status(upstream.statusCode).send(upstream.body);
+}
+
+/**
+ * Browser-facing NestJS 11 AI Bridge controller at `/api/v1/ai`.
+ * Mirrors Express 5 bridge 1-to-1 (SessionAuthGuard enforces session + X-CSRF-Token on mutations).
+ */
+@Controller('api/v1/ai')
+@UseGuards(SessionAuthGuard)
+export class AiBridgeController {
+  constructor(
+    @Inject(AI_BRIDGE_TOKENS.AI_CLIENT) private readonly aiClient: AiS2sClient,
+    @Inject(AI_BRIDGE_TOKENS.WORKSPACE_RESOLVER)
+    private readonly workspaceResolver: WorkspaceContextResolver
+  ) {}
+
+  private async forward(
+    req: NestAuthenticatedRequest,
+    res: Response,
+    auth: { user: UserDto },
+    opts?: {
+      requiredRole?: 'WORKSPACE_ADMIN' | 'WORKSPACE_MEMBER';
+      requiredPermission?: string;
+      requestedWorkspaceId?: string;
+    }
+  ): Promise<void> {
+    const { rawSubPath, rawQuery } = extractAiRawTarget(req.originalUrl);
+    const upstream = await forwardThroughAiBridge(this.aiClient, this.workspaceResolver, {
+      user: { id: auth.user.id, role: auth.user.role },
+      method: req.method,
+      rawSubPath,
+      rawQuery,
+      rawBody: getRawBodyBuffer(req),
+      contentType: req.get('content-type'),
+      incomingHeaders: req.headers,
+      requestedWorkspaceId: opts?.requestedWorkspaceId,
+      requiredRole: opts?.requiredRole,
+      requiredPermission: opts?.requiredPermission,
+    });
+    sendProxiedResponse(res, upstream);
+  }
+
+  // --- Runtime Model Settings ---
+  @Get('settings/models')
+  getModelSettings(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Put('settings/models')
+  putModelSettings(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, { requiredRole: 'WORKSPACE_ADMIN' });
+  }
+
+  // --- Dynamic Model Discovery ---
+  @Get('models')
+  listModels(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  // --- Chat & SSE Streaming ---
+  @Post('chat/completions')
+  chatCompletions(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Post('chat/stream')
+  async chatStream(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ): Promise<void> {
+    const workspace = await this.workspaceResolver.resolve({
+      id: auth.user.id,
+      role: auth.user.role,
+    });
+    const { rawRequestTarget } = extractAiRawTarget(req.originalUrl);
+    await this.aiClient.proxySse(
+      {
+        method: 'POST',
+        rawRequestTarget,
+        rawBody: getRawBodyBuffer(req),
+        contentType: req.get('content-type'),
+        userId: auth.user.id,
+        workspace,
+        incomingHeaders: req.headers,
+      },
+      {
+        writeHead: (code, hdrs) => res.writeHead(code, hdrs),
+        write: (chunk) => res.write(chunk),
+        end: () => res.end(),
+        get writableEnded() {
+          return res.writableEnded;
+        },
+        onClose: (cb) => req.on('close', cb),
+      }
+    );
+  }
+
+  // --- Vector Indexes ---
+  @Get('vector-indexes')
+  listVectorIndexes(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Post('vector-indexes')
+  createVectorIndex(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, { requiredRole: 'WORKSPACE_ADMIN' });
+  }
+
+  @Post('vector-indexes/:id/activate')
+  activateVectorIndex(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, { requiredRole: 'WORKSPACE_ADMIN' });
+  }
+
+  // --- Embeddings & RAG ---
+  @Post('embeddings')
+  embeddings(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Post('rag/retrieve')
+  ragRetrieve(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  // --- Documents & Lifecycle ---
+  @Post('documents')
+  uploadDocument(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Get('documents/:id')
+  getDocument(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Delete('documents/:id')
+  deleteDocument(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Delete('workspaces/:id/data')
+  purgeWorkspaceData(
+    @Param('id') workspaceId: string,
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, {
+      requestedWorkspaceId: workspaceId,
+      requiredPermission: AI_BRIDGE_PERMISSIONS.WORKSPACE_DATA_PURGE,
+    });
+  }
+
+  // --- Agents & Workflows ---
+  @Post('agents/runs')
+  startAgentRun(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Post('workflows/runs')
+  startWorkflowRun(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  @Post('workflows/runs/:id/resume')
+  resumeWorkflowRun(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  // --- Jobs ---
+  @Get('jobs/:id')
+  getJob(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth);
+  }
+
+  // --- BYOK Credentials (ALL require ai.credentials.manage incl. GET list — Rev. 5.3) ---
+  @Get('credentials')
+  listCredentials(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, {
+      requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_LIST,
+    });
+  }
+
+  @Put('credentials/:provider')
+  upsertCredential(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, {
+      requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE,
+    });
+  }
+
+  @Post('credentials/:provider/test')
+  testCredential(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, {
+      requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE,
+    });
+  }
+
+  @Delete('credentials/:provider')
+  deleteCredential(
+    @CurrentAuth() auth: { user: UserDto },
+    @Req() req: NestAuthenticatedRequest,
+    @Res() res: Response
+  ) {
+    return this.forward(req, res, auth, {
+      requiredPermission: AI_BRIDGE_PERMISSIONS.CREDENTIALS_MUTATE,
+    });
+  }
+}

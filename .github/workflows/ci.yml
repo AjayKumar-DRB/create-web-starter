@@ -134,3 +134,37 @@ jobs:
           ./node_modules/.bin/create-web-starter sep-os --structure separate -b nestjs -d postgres --postgres-port 5435 --no-redis --no-install
           (cd sep-os/backend && pnpm install && pnpm build && vp check && pnpm test)
           (cd sep-os/frontend && pnpm install && pnpm build && vp check && pnpm test)
+
+  ai-runtime-smoke-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['24.24.0', '26.8.1']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: npm install -g vite-plus
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Smoke test generated TS AI (monorepo + separate) and Python AI (syntax/structure)
+        run: |
+          SMOKE_DIR=$(mktemp -d)
+          node packages/cli/dist/index.js ai-ts-mono -b express -d postgres --no-redis --ai --ai-runtime typescript --ai-providers openai --no-install --overwrite
+          mv ai-ts-mono "$SMOKE_DIR/ai-ts-mono"
+          (cd "$SMOKE_DIR/ai-ts-mono" && pnpm install && pnpm build)
+
+          node packages/cli/dist/index.js ai-ts-sep --structure separate -b nestjs -d postgres --no-redis --ai --ai-runtime typescript --ai-providers openai,anthropic --no-install --overwrite
+          mv ai-ts-sep "$SMOKE_DIR/ai-ts-sep"
+          (cd "$SMOKE_DIR/ai-ts-sep/backend" && pnpm install && pnpm build)
+          (cd "$SMOKE_DIR/ai-ts-sep/ai-service" && pnpm install && pnpm build)
+
+          node packages/cli/dist/index.js ai-py-mono -b express -d postgres --no-redis --ai --ai-runtime python --ai-providers openai --no-install --overwrite
+          mv ai-py-mono "$SMOKE_DIR/ai-py-mono"
+          python3 --version
+          python3 -m compileall -q "$SMOKE_DIR/ai-py-mono/apps/ai-service/app"
+          rm -rf "$SMOKE_DIR"

@@ -1,0 +1,26 @@
+{
+  "name": "{{PROJECT_SCOPE}}/ai-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./openapi.yaml": "./openapi.yaml",
+    "./s2s-vectors.json": "./s2s-vectors.json"
+  },
+  "files": [
+    "dist",
+    "openapi.yaml",
+    "s2s-vectors.json",
+    "schemas"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

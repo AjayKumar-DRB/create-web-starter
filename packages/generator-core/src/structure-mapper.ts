@@ -7,6 +7,7 @@ import {
   canonicalizeAndSortPackageJson,
   resolveAllowedBuildPackages,
   resolveCatalogDependencies,
+  resolveDeniedBuildPackages,
 } from './mergers/package-json.js';
 import { rewriteModuleSpecifiers } from './specifier-rewriter.js';
 
@@ -316,6 +317,9 @@ export function transformToSeparateStructure(params: {
     [`${config.projectScope}/config/load-env`]: 'backend/src/shared/config/load-env.mjs',
     [`${config.projectScope}/database`]: 'backend/src/shared/database/index.ts',
     [`${config.projectScope}/core`]: 'backend/src/shared/core/index.ts',
+    ...(config.aiEnabled
+      ? { [`${config.projectScope}/ai-contracts`]: 'backend/src/shared/ai-contracts/index.ts' }
+      : {}),
   };
 
   for (const [origPath, mappedPath] of backendPathMap.entries()) {
@@ -447,9 +451,22 @@ export function transformToSeparateStructure(params: {
   out.set(
     'backend/.env.example',
     buildEnvExample(
-      envEntries.filter(
-        (entry) => !FRONTEND_ENV_KEYS.has(entry.key) || SHARED_SEPARATE_ENV_KEYS.has(entry.key)
-      )
+      envEntries.filter((entry) => {
+        if (FRONTEND_ENV_KEYS.has(entry.key) && !SHARED_SEPARATE_ENV_KEYS.has(entry.key)) {
+          return false;
+        }
+        // Keep provider keys and AI migration URLs strictly out of backend/.env.example.
+        if (
+          entry.key === 'OPENAI_API_KEY' ||
+          entry.key === 'ANTHROPIC_API_KEY' ||
+          entry.key === 'GEMINI_API_KEY' ||
+          entry.key === 'AI_OPERATIONAL_MIGRATION_URL' ||
+          entry.key === 'AI_VECTOR_MIGRATION_URL'
+        ) {
+          return false;
+        }
+        return true;
+      })
     )
   );
   out.set(
@@ -527,6 +544,178 @@ export function transformToSeparateStructure(params: {
     },
   });
   out.set('backend/package.json', `${JSON.stringify(backendPkg, null, 2)}\n`);
+
+  if (config.aiEnabled) {
+    // Standalone copy of ai-contracts inside backend/src/shared/ so backend has zero external imports.
+    const contractsIndex = sourceBuffer.get('packages/ai-contracts/src/index.ts');
+    if (contractsIndex !== undefined) {
+      out.set('backend/src/shared/ai-contracts/index.ts', contractsIndex);
+    }
+
+    // Standalone contracts/ directory for external reference and AI service builds.
+    const contractsPrefix = 'packages/ai-contracts/';
+    for (const [origPath, content] of sourceBuffer.entries()) {
+      if (!origPath.startsWith(contractsPrefix)) continue;
+      const rest = origPath.slice(contractsPrefix.length);
+      if (rest === 'package.json' && typeof content === 'string') {
+        const parsedPkg = readBufferJson(sourceBuffer, origPath);
+        const standaloneContractsPkg = canonicalizeAndSortPackageJson({
+          ...parsedPkg,
+          name: `${config.projectName}-ai-contracts`,
+        });
+        out.set(`contracts/${rest}`, `${JSON.stringify(standaloneContractsPkg, null, 2)}\n`);
+      } else {
+        out.set(`contracts/${rest}`, content);
+      }
+    }
+
+    // Map apps/ai-service/** -> ai-service/** (independent standalone AI service project).
+    const aiPrefix = 'apps/ai-service/';
+    for (const [origPath, content] of sourceBuffer.entries()) {
+      if (!origPath.startsWith(aiPrefix)) continue;
+      const rest = origPath.slice(aiPrefix.length);
+      if (
+        config.aiRuntime === 'typescript' &&
+        rest === 'package.json' &&
+        typeof content === 'string'
+      ) {
+        const parsedAiPkg = readBufferJson(sourceBuffer, origPath);
+        const deps = { ...parsedAiPkg.dependencies };
+        delete deps[`${config.projectScope}/ai-contracts`];
+        deps[`${config.projectName}-ai-contracts`] = 'link:./contracts';
+        const aiScripts: Record<string, string> = { ...parsedAiPkg.scripts };
+        if (
+          typeof aiScripts.build === 'string' &&
+          !aiScripts.build.includes('contracts/tsconfig.json')
+        ) {
+          aiScripts.build = `tsc -p contracts/tsconfig.json && ${aiScripts.build}`;
+        }
+        if (
+          typeof aiScripts.typecheck === 'string' &&
+          !aiScripts.typecheck.includes('contracts/tsconfig.json')
+        ) {
+          aiScripts.typecheck = `tsc -p contracts/tsconfig.json && ${aiScripts.typecheck}`;
+        }
+        const standaloneAiPkg = canonicalizeAndSortPackageJson({
+          ...parsedAiPkg,
+          name: `${config.projectName}-ai-service`,
+          scripts: aiScripts,
+          dependencies: deps,
+          engines: {
+            node: '^24.15.0 || ^26.8.1',
+            pnpm: SHARED_ENGINE_PNPM,
+          },
+          packageManager: PACKAGE_MANAGER_PIN,
+        });
+        out.set('ai-service/package.json', `${JSON.stringify(standaloneAiPkg, null, 2)}\n`);
+      } else if (
+        config.aiRuntime === 'typescript' &&
+        typeof content === 'string' &&
+        isModuleSourceFile(rest)
+      ) {
+        out.set(
+          `ai-service/${rest}`,
+          content.replaceAll(
+            `${config.projectScope}/ai-contracts`,
+            `${config.projectName}-ai-contracts`
+          )
+        );
+      } else {
+        out.set(`ai-service/${rest}`, content);
+      }
+    }
+
+    if (config.aiRuntime === 'typescript') {
+      // Embed standalone contracts/ inside ai-service/contracts/ for zero parent-dir escapes.
+      for (const [relPath, content] of Array.from(out.entries())) {
+        if (relPath.startsWith('contracts/')) {
+          out.set(`ai-service/${relPath}`, content);
+        }
+      }
+      out.set('ai-service/.node-version', '24.24.0\n');
+      out.set('ai-service/.npmrc', rootNpmrc);
+      out.set(
+        'ai-service/pnpm-workspace.yaml',
+        buildStandaloneAllowBuildsYaml(
+          ['esbuild'],
+          resolveDeniedBuildPackages(config, 'ai-service')
+        )
+      );
+    }
+
+    // Separate-mode AI runtime env (NO migration URLs!) and separate migration env (NO S2S keys!).
+    const aiRuntimeEnvKeys = new Set([
+      'AI_PORT',
+      'AI_REDIS_PORT',
+      'AI_REDIS_URL',
+      'AI_INSTALLATION_ID',
+      'AI_OPERATIONAL_DB_KIND',
+      'AI_VECTOR_DB_KIND',
+      'AI_S2S_KEYS_JSON',
+      'OPENAI_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+    ]);
+    const aiRuntimeEntries = envEntries.filter((entry) => aiRuntimeEnvKeys.has(entry.key));
+    const opRuntimeUrl =
+      config.aiOperationalDatabase === 'postgres'
+        ? `postgresql://ai_op_runtime:ai_op_runtime_dev@127.0.0.1:${config.postgresPort}/${config.projectName}`
+        : `mongodb://ai_op_runtime:ai_op_runtime_dev@127.0.0.1:${config.mongodbPort}/${config.projectName}_ai_op`;
+    const vecRuntimeUrl =
+      config.aiVectorDatabase === 'postgres'
+        ? `postgresql://ai_vec_runtime:ai_vec_runtime_dev@127.0.0.1:${config.postgresPort}/${config.projectName}`
+        : `mongodb://ai_vec_runtime:ai_vec_runtime_dev@127.0.0.1:${config.mongodbPort}/${config.projectName}_ai_vec`;
+    aiRuntimeEntries.push(
+      {
+        key: 'AI_OPERATIONAL_DATABASE_URL',
+        value: opRuntimeUrl,
+        comment: 'Runtime-only operational DB URL (DML only)',
+      },
+      {
+        key: 'AI_VECTOR_DATABASE_URL',
+        value: vecRuntimeUrl,
+        comment: 'Runtime-only vector DB URL (DML only)',
+      }
+    );
+    out.set('ai-service/.env.example', buildEnvExample(aiRuntimeEntries));
+
+    const opMigUrl =
+      config.aiOperationalDatabase === 'postgres'
+        ? `postgresql://ai_op_migrator:ai_op_migrator_dev@127.0.0.1:${config.postgresPort}/${config.projectName}`
+        : `mongodb://ai_op_migrator:ai_op_migrator_dev@127.0.0.1:${config.mongodbPort}/${config.projectName}_ai_op`;
+    const vecMigUrl =
+      config.aiVectorDatabase === 'postgres'
+        ? `postgresql://ai_vec_migrator:ai_vec_migrator_dev@127.0.0.1:${config.postgresPort}/${config.projectName}`
+        : `mongodb://ai_vec_migrator:ai_vec_migrator_dev@127.0.0.1:${config.mongodbPort}/${config.projectName}_ai_vec`;
+    out.set(
+      'ai-service/.env.migrate.example',
+      buildEnvExample([
+        { key: 'AI_OPERATIONAL_DB_KIND', value: String(config.aiOperationalDatabase) },
+        { key: 'AI_VECTOR_DB_KIND', value: String(config.aiVectorDatabase) },
+        {
+          key: 'AI_OPERATIONAL_MIGRATION_URL',
+          value: opMigUrl,
+          comment:
+            'Migration-only owner credential (NEVER inject into runtime API/worker or frontend/backend)',
+        },
+        {
+          key: 'AI_VECTOR_MIGRATION_URL',
+          value: vecMigUrl,
+          comment:
+            'Migration-only owner credential (NEVER inject into runtime API/worker or frontend/backend)',
+        },
+      ])
+    );
+
+    // Fix relative Docker build context in Separate mode (../apps/ai-service -> ../ai-service)
+    const composeRaw = out.get('infrastructure/docker-compose.yml');
+    if (typeof composeRaw === 'string') {
+      out.set(
+        'infrastructure/docker-compose.yml',
+        composeRaw.replaceAll('context: ../apps/ai-service', 'context: ../ai-service')
+      );
+    }
+  }
 
   return out;
 }

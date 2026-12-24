@@ -1,0 +1,446 @@
+openapi: 3.1.0
+info:
+  title: create-web-starter AI Service API
+  version: 1.0.0
+  description: |
+    Canonical internal contract shared by TypeScript (Fastify) and Python (FastAPI) AI runtimes.
+    Browser clients communicate exclusively with the Express/NestJS backend, which validates
+    browser session + browser CSRF (on state-changing routes) + personal-workspace ownership +
+    permissions before issuing a signed cws-s2s-v1 HTTP/1.1 request to /v1/*.
+    Internal /v1/* endpoints authenticate via cws-s2s-v1 and durable operational-DB replay nonces;
+    they do NOT independently require browser CSRF tokens.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development (outside Docker Compose)
+  - url: https://ai.internal.example.com
+    description: Production internal network (HTTPS mandatory)
+components:
+  securitySchemes:
+    cwsS2sV1:
+      type: apiKey
+      in: header
+      name: X-S2S-Signature
+      description: |
+        Length-prefixed HMAC-SHA-256 (cws-s2s-v1) over exact ASCII origin-form wire request-target
+        bytes, raw body SHA-256, and required headers:
+        X-S2S-Key-Id, X-S2S-Key-Version, X-S2S-Timestamp, X-S2S-Nonce, X-Request-Id,
+        X-User-Id, X-Workspace-Id, X-Workspace-Role, X-Workspace-Permissions.
+        Protected by authoritative ai_op.s2s_replay_nonces (fail-closed 503 on DB outage).
+  schemas:
+    ErrorEnvelope:
+      $ref: './schemas/error-envelope.schema.json'
+    ProviderId:
+      type: string
+      enum: [openai, anthropic, google-gemini]
+    ByokStatus:
+      type: string
+      enum: [active, revoked, invalid, deleted]
+    JobStatus:
+      type: string
+      enum: [queued, running, completed, failed, cancelled]
+    OutboxStatus:
+      type: string
+      enum: [pending, leased, dispatched, failed_terminal]
+    JobStepStatus:
+      type: string
+      enum: [pending, in_flight, succeeded, failed_ambiguous, failed_terminal]
+    ProviderCredentialSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - source
+        - status
+        - credentialVersion
+        - keyHint
+        - kemKeyId
+        - kemKeyVersion
+      properties:
+        provider: { $ref: '#/components/schemas/ProviderId' }
+        source: { type: string, enum: [byok, app, none] }
+        status: { type: string, enum: [active, revoked, invalid, deleted, absent] }
+        credentialVersion: { type: [integer, 'null'], minimum: 1 }
+        keyHint: { type: [string, 'null'] }
+        kemKeyId: { type: [string, 'null'] }
+        kemKeyVersion: { type: [integer, 'null'] }
+        validatedAt: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+    UpsertCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [apiKey]
+      properties:
+        apiKey: { type: string, minLength: 1 }
+    ModelSettings:
+      type: object
+      required: [defaultProvider]
+      properties:
+        defaultProvider: { $ref: '#/components/schemas/ProviderId' }
+        defaultChatModel: { type: [string, 'null'] }
+        embeddingProvider: { type: [string, 'null'] }
+        embeddingModel: { type: [string, 'null'] }
+        embeddingDimensions: { type: [integer, 'null'], minimum: 1 }
+        activeVectorIndexId: { type: [string, 'null'] }
+        featureOverrides:
+          type: object
+          additionalProperties:
+            type: object
+            required: [provider, model]
+            properties:
+              provider: { $ref: '#/components/schemas/ProviderId' }
+              model: { type: string, minLength: 1 }
+    JobStepRecord:
+      type: object
+      required: [stepKey, status, attemptCount]
+      properties:
+        stepKey: { type: string }
+        status: { $ref: '#/components/schemas/JobStepStatus' }
+        attemptCount: { type: integer, minimum: 0 }
+        externalIdempotencyKey: { type: [string, 'null'] }
+        outputRef: { type: [object, 'null'] }
+        lastErrorSanitized: { type: [string, 'null'] }
+    JobRecord:
+      type: object
+      required: [jobId, status, outboxStatus, steps]
+      properties:
+        jobId: { type: string }
+        status: { $ref: '#/components/schemas/JobStatus' }
+        outboxStatus: { $ref: '#/components/schemas/OutboxStatus' }
+        attempts: { type: integer, minimum: 0 }
+        progress: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        resultRef: { type: [object, 'null'] }
+        lastErrorSanitized: { type: [string, 'null'] }
+        steps:
+          type: array
+          items: { $ref: '#/components/schemas/JobStepRecord' }
+    AcceptedJobResponse:
+      type: object
+      required: [jobId, status]
+      properties:
+        jobId: { type: string }
+        status: { const: queued }
+paths:
+  /v1/health/live:
+    get:
+      summary: Process liveness check (internal only)
+      security: []
+      x-cws-backend-auth: not-exposed
+      x-cws-internal-auth: internal-only
+      responses:
+        '200': { description: Process is alive }
+  /v1/health/ready:
+    get:
+      summary: Readiness check (ai_op, ai_vec, ai-redis, KMS/local key, outbox lag)
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: summarized-in-api-health
+      x-cws-internal-auth: cws-s2s-v1
+      responses:
+        '200': { description: Ready }
+        '503':
+          description: Dependency unavailable or degraded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /v1/settings/models:
+    get:
+      summary: Read workspace runtime model settings & active vector index
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200':
+          description: Workspace model settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelSettings' }
+    put:
+      summary: Save workspace runtime model settings
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + WORKSPACE_ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModelSettings' }
+      responses:
+        '200':
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelSettings' }
+  /v1/models:
+    get:
+      summary: Dynamic model discovery from enabled provider APIs
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      parameters:
+        - name: provider
+          in: query
+          schema: { $ref: '#/components/schemas/ProviderId' }
+        - name: capability
+          in: query
+          schema:
+            type: string
+            enum: [chat, streaming, embeddings, vision, tool_use, reasoning]
+        - name: refresh
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200': { description: Normalized model list }
+  /v1/chat/completions:
+    post:
+      summary: Non-streaming chat completion
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Completion response }
+  /v1/chat/stream:
+    post:
+      summary: SSE streaming chat completion
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200':
+          description: text/event-stream with delta, usage, done, error events
+  /v1/vector-indexes:
+    get:
+      summary: List versioned vector indexes
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Vector indexes }
+    post:
+      summary: Create new versioned vector index and enqueue async reindex job
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + WORKSPACE_ADMIN
+      responses:
+        '202':
+          description: Reindex job accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/vector-indexes/{id}/activate:
+    post:
+      summary: Promote completed vector index to active
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + WORKSPACE_ADMIN
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Activated }
+  /v1/embeddings:
+    post:
+      summary: Generate batch embeddings (embedding-capable providers only)
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Embedding vectors }
+  /v1/rag/retrieve:
+    post:
+      summary: Workspace-pre-filtered vector similarity retrieval
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Retrieved chunks and citations }
+  /v1/documents:
+    post:
+      summary: Register/upload document and enqueue async ingestion job
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '202':
+          description: Ingestion job accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/documents/{id}:
+    get:
+      summary: Get document metadata and ingestion status
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Document metadata }
+    delete:
+      summary: Cascading idempotent delete across ai_op, ai_vec, object storage, and Redis
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '202':
+          description: Delete job accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/workspaces/{id}/data:
+    delete:
+      summary: Destructive workspace-wide AI data purge
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner + ai.data.delete
+      x-cws-internal-auth: cws-s2s-v1 + ai.data.delete
+      x-cws-required-permission: ai.data.delete
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '202':
+          description: Workspace purge job accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/agents/runs:
+    post:
+      summary: Run or enqueue tool/multi-agent execution
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Synchronous run result }
+        '202':
+          description: Async run accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/workflows/runs:
+    post:
+      summary: Start checkpointed workflow persisted in ai_op
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      responses:
+        '200': { description: Workflow state }
+        '202':
+          description: Async workflow accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptedJobResponse' }
+  /v1/workflows/runs/{id}/resume:
+    post:
+      summary: Resume HITL interrupted workflow
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Resumed workflow state }
+  /v1/jobs/{id}:
+    get:
+      summary: Authoritative job, outbox, and step checkpoint status
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner
+      x-cws-internal-auth: cws-s2s-v1 + workspace-member
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Authoritative job state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobRecord' }
+  /v1/credentials:
+    get:
+      summary: List workspace BYOK credential metadata, version, and tombstone status (never keys)
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + owner + ai.credentials.manage
+      x-cws-internal-auth: cws-s2s-v1 + ai.credentials.manage
+      x-cws-required-permission: ai.credentials.manage
+      responses:
+        '200':
+          description: Credential summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ProviderCredentialSummary' }
+  /v1/credentials/{provider}:
+    put:
+      summary: Create or replace workspace BYOK credential (ML-KEM-768 envelope, credential_version++)
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner + ai.credentials.manage
+      x-cws-internal-auth: cws-s2s-v1 + ai.credentials.manage
+      x-cws-required-permission: ai.credentials.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ProviderId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpsertCredentialRequest' }
+      responses:
+        '200':
+          description: Updated credential summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderCredentialSummary' }
+    delete:
+      summary: Revoke/delete BYOK credential retaining tombstone (credential_version++)
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner + ai.credentials.manage
+      x-cws-internal-auth: cws-s2s-v1 + ai.credentials.manage
+      x-cws-required-permission: ai.credentials.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ProviderId' }
+      responses:
+        '200':
+          description: Tombstoned credential summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProviderCredentialSummary' }
+  /v1/credentials/{provider}/test:
+    post:
+      summary: Verify decryption and lightweight provider probe
+      security: [{ cwsS2sV1: [] }]
+      x-cws-backend-auth: session + csrf + owner + ai.credentials.manage
+      x-cws-internal-auth: cws-s2s-v1 + ai.credentials.manage
+      x-cws-required-permission: ai.credentials.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ProviderId' }
+      responses:
+        '200': { description: Probe result }
+        '422':
+          description: Credential invalid, inactive, or deleted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }

@@ -1,0 +1,42 @@
+-- Isolated least-privilege PostgreSQL roles & schemas for create-web-starter AI Foundation.
+-- Zero access to schema 'public'. Runtime roles receive DML only; migrator roles own DDL.
+-- Replace dev passwords before any non-local deployment.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_op_migrator') THEN
+    CREATE ROLE ai_op_migrator LOGIN PASSWORD 'ai_op_migrator_dev';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_op_runtime') THEN
+    CREATE ROLE ai_op_runtime LOGIN PASSWORD 'ai_op_runtime_dev';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_vec_migrator') THEN
+    CREATE ROLE ai_vec_migrator LOGIN PASSWORD 'ai_vec_migrator_dev';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_vec_runtime') THEN
+    CREATE ROLE ai_vec_runtime LOGIN PASSWORD 'ai_vec_runtime_dev';
+  END IF;
+END $$;
+
+CREATE SCHEMA IF NOT EXISTS extensions AUTHORIZATION ai_vec_migrator;
+CREATE EXTENSION IF NOT EXISTS vector SCHEMA extensions;
+CREATE SCHEMA IF NOT EXISTS ai_op AUTHORIZATION ai_op_migrator;
+CREATE SCHEMA IF NOT EXISTS ai_vec AUTHORIZATION ai_vec_migrator;
+
+ALTER ROLE ai_op_migrator SET search_path = ai_op, pg_catalog;
+ALTER ROLE ai_op_runtime SET search_path = ai_op, pg_catalog;
+ALTER ROLE ai_vec_migrator SET search_path = ai_vec, extensions, pg_catalog;
+ALTER ROLE ai_vec_runtime SET search_path = ai_vec, extensions, pg_catalog;
+
+REVOKE ALL ON SCHEMA public FROM ai_op_migrator, ai_op_runtime, ai_vec_migrator, ai_vec_runtime;
+
+GRANT USAGE ON SCHEMA ai_op TO ai_op_runtime;
+GRANT USAGE ON SCHEMA ai_vec, extensions TO ai_vec_runtime;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ai_op_migrator IN SCHEMA ai_op
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ai_op_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE ai_op_migrator IN SCHEMA ai_op
+  GRANT USAGE, SELECT ON SEQUENCES TO ai_op_runtime;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ai_vec_migrator IN SCHEMA ai_vec
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ai_vec_runtime;

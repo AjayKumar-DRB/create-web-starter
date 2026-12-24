@@ -19,6 +19,18 @@ export interface TemplateContext {
   POSTGRES_PORT: string;
   MONGODB_PORT: string;
   REDIS_PORT: string;
+  HAS_AI: string;
+  AI_RUNTIME: string;
+  AI_QUEUE: string;
+  AI_PROVIDERS: string;
+  AI_DEFAULT_PROVIDER: string;
+  AI_OPERATIONAL_DB: string;
+  AI_VECTOR_DB: string;
+  AI_PORT: string;
+  AI_REDIS_PORT: string;
+  AI_REDIS_HOST_URL: string;
+  AI_REDIS_COMPOSE_URL: string;
+  AI_INTERNAL_URL: string;
   INFRA_ENV_PATH: string;
   INFRA_ENV_EXAMPLE_PATH: string;
   SESSION_SECRET_DEV: string;
@@ -65,6 +77,18 @@ export function createTemplateContext(config: GeneratorConfig): TemplateContext 
     POSTGRES_PORT: String(config.postgresPort),
     MONGODB_PORT: String(config.mongodbPort),
     REDIS_PORT: String(config.redisPort),
+    HAS_AI: String(config.aiEnabled),
+    AI_RUNTIME: config.aiRuntime ?? 'none',
+    AI_QUEUE: config.aiQueue ?? 'none',
+    AI_PROVIDERS: config.aiProviders.join(','),
+    AI_DEFAULT_PROVIDER: config.aiDefaultProvider ?? 'none',
+    AI_OPERATIONAL_DB: config.aiOperationalDatabase ?? 'none',
+    AI_VECTOR_DB: config.aiVectorDatabase ?? 'none',
+    AI_PORT: String(config.aiPort),
+    AI_REDIS_PORT: String(config.aiRedisPort),
+    AI_REDIS_HOST_URL: `redis://127.0.0.1:${config.aiRedisPort}`,
+    AI_REDIS_COMPOSE_URL: 'redis://ai-redis:6379',
+    AI_INTERNAL_URL: `http://127.0.0.1:${config.aiPort}`,
     INFRA_ENV_PATH: isSeparate ? 'backend/.env' : '.env',
     INFRA_ENV_EXAMPLE_PATH: isSeparate ? 'backend/.env.example' : '.env.example',
     // Keep .env.example strictly placeholder-only; production rejects this value.
@@ -115,6 +139,22 @@ export function processConditionalBlocks(content: string, ctx: TemplateContext):
     ['PRIMARY_MONGODB_WITH_OAUTH', ctx.PRIMARY_DB === 'mongodb' && ctx.HAS_OAUTH === 'true'],
     ['BACKEND_EXPRESS', ctx.BACKEND === 'express'],
     ['BACKEND_NESTJS', ctx.BACKEND === 'nestjs'],
+    ['HAS_AI', ctx.HAS_AI === 'true'],
+    ['AI_RUNTIME_TYPESCRIPT', ctx.HAS_AI === 'true' && ctx.AI_RUNTIME === 'typescript'],
+    ['AI_RUNTIME_PYTHON', ctx.HAS_AI === 'true' && ctx.AI_RUNTIME === 'python'],
+    ['AI_OP_POSTGRES', ctx.HAS_AI === 'true' && ctx.AI_OPERATIONAL_DB === 'postgres'],
+    ['AI_OP_MONGODB', ctx.HAS_AI === 'true' && ctx.AI_OPERATIONAL_DB === 'mongodb'],
+    ['AI_VEC_POSTGRES', ctx.HAS_AI === 'true' && ctx.AI_VECTOR_DB === 'postgres'],
+    ['AI_VEC_MONGODB', ctx.HAS_AI === 'true' && ctx.AI_VECTOR_DB === 'mongodb'],
+    ['AI_PROVIDER_OPENAI', ctx.HAS_AI === 'true' && ctx.AI_PROVIDERS.split(',').includes('openai')],
+    [
+      'AI_PROVIDER_ANTHROPIC',
+      ctx.HAS_AI === 'true' && ctx.AI_PROVIDERS.split(',').includes('anthropic'),
+    ],
+    [
+      'AI_PROVIDER_GOOGLE_GEMINI',
+      ctx.HAS_AI === 'true' && ctx.AI_PROVIDERS.split(',').includes('google-gemini'),
+    ],
   ]);
 
   // Iteratively evaluate innermost {{#if FLAG}}...{{else}}...{{/if}} blocks

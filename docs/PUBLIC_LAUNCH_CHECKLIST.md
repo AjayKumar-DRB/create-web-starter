@@ -16,8 +16,8 @@
   - [x] Isolated npm tarball staging (`pnpm --filter create-web-starter run stage:npm`) and `npm pack --dry-run` verified free of `catalog:`/`workspace:` specs.
 - **Maintainer / Pre-Tag Actions (Manual):**
   - [ ] Add a clean architecture diagram (Mermaid or SVG) to `README.md` or `docs/` if desired for visual scanning.
-  - [ ] Draft concise changelog / release notes summarizing `0.1.3` security hardening, `pnpm@11.29.1` CI stability, documentation updates, and Agent Skill support.
-  - [ ] Install & verify `create-web-starter@0.1.3` from an isolated packed `.tgz` (`npm install ./create-web-starter-0.1.3.tgz`) once built.
+  - [ ] Draft concise changelog / release notes summarizing `0.2.0` (modular AI service foundation, Google/GitHub OAuth, security hardening, `pnpm@11.29.1` CI stability, documentation updates, and Agent Skill support).
+  - [ ] Install & verify `create-web-starter@0.2.0` from an isolated packed `.tgz` (`npm install ./create-web-starter-0.2.0.tgz`) once built.
 
 ---
 
@@ -79,8 +79,8 @@
 
 Publish tailored, high-signal technical writeups (never spam identical copy across subreddits or forums):
 
-- **GitHub Releases:** Publish `v0.1.3` release notes highlighting supported stacks, `monorepo` vs `separate`, security defaults, and AI-agent skill availability.
-- **npm Package Page (`npmjs.com/package/create-web-starter`):** Sync updated `packages/cli/README.md` (`0.1.3`) so `npm create web-starter@latest` discovery shows complete docs cleanly.
+- **GitHub Releases:** Publish `v0.2.0` release notes highlighting supported stacks, `monorepo` vs `separate`, OAuth, optional AI foundation, security defaults, and AI-agent skill availability.
+- **npm Package Page (`npmjs.com/package/create-web-starter`):** Sync updated `packages/cli/README.md` (`0.2.0`) so `npm create web-starter@latest` discovery shows complete docs cleanly.
 - **Skills Directories (`skills.sh` / Agent Skill Indexes):** Verify `AjayKumar-DRB/create-web-starter` indexes cleanly via `npx skills find create-web-starter` after pushing `skills/create-web-starter/` to GitHub.
 - **Dev.to & Hashnode:** Publish an engineering deep-dive: _"Why I Built a Zero-Rewrite SaaS Foundation Generator (Next.js 16, Express/NestJS, Dual Postgres/Mongo, Strict Session Auth)"_.
 - **Hacker News (`Show HN`):** Concise architectural post focusing on real design tradeoffs (AST specifier rewriting instead of brittle regexes, single canonical templates across Monorepo + Separate, DB-authoritative sessions vs stale Redis caches, and Vite+ tooling).
@@ -93,8 +93,8 @@ Publish tailored, high-signal technical writeups (never spam identical copy acro
 
 1. [ ] Merge changes to `main` and confirm **all GitHub Actions CI checks** pass cleanly across Linux, Windows, and macOS (`macos-15`).
 2. [ ] Build, test, stage (`pnpm --filter create-web-starter run stage:npm`), and inspect tarball contents (`npm pack --dry-run packages/cli/.npm-publish`).
-3. [ ] Verify `packages/cli/package.json` version (`0.1.3`) and metadata match the release tag (`v0.1.3`).
-4. [ ] Publish manually from `packages/cli/.npm-publish` for initial releases (`npm publish packages/cli/.npm-publish --access public`) or trigger `.github/workflows/release.yml` via `v0.1.3` once `npm-publish` OIDC is verified.
+3. [ ] Verify `packages/cli/package.json` version (`0.2.0`) and metadata match the release tag (`v0.2.0`).
+4. [ ] Publish manually from `packages/cli/.npm-publish` for initial releases (`npm publish packages/cli/.npm-publish --access public`) or trigger `.github/workflows/release.yml` via `v0.2.0` once `npm-publish` OIDC is verified.
 5. [ ] Smoke-test published install from a clean temp folder:
    ```bash
    npx create-web-starter@latest smoke-check --dry-run

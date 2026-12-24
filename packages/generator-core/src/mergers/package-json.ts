@@ -29,11 +29,11 @@ const CANONICAL_PACKAGE_KEY_ORDER = [
   'private',
   'description',
   'license',
+  'files',
   'type',
   'main',
   'types',
   'bin',
-  'files',
   'exports',
   'scripts',
   'dependencies',
@@ -136,30 +136,58 @@ export function resolveAllowedBuildPackages(
   return config.hasPostgres ? ['@prisma/engines', 'esbuild', 'prisma'] : ['esbuild'];
 }
 
-export function buildAllowBuildsLines(allowedBuilds: readonly string[]): string[] {
-  if (allowedBuilds.length === 0) return [];
-  const uniqueSorted = Array.from(new Set(allowedBuilds)).toSorted();
+export function resolveDeniedBuildPackages(
+  config: Pick<GeneratorConfig, 'aiEnabled' | 'aiRuntime'>,
+  role: 'monorepo' | 'frontend' | 'backend' | 'ai-service'
+): string[] {
+  if (!config.aiEnabled || config.aiRuntime !== 'typescript') {
+    return [];
+  }
+  if (role === 'monorepo' || role === 'ai-service') {
+    return ['msgpackr-extract', 'protobufjs'];
+  }
+  return [];
+}
+
+export function buildAllowBuildsLines(
+  allowedBuilds: readonly string[],
+  deniedBuilds: readonly string[] = []
+): string[] {
+  const entries = new Map<string, boolean>();
+  for (const pkg of allowedBuilds) {
+    entries.set(pkg, true);
+  }
+  for (const pkg of deniedBuilds) {
+    if (!entries.has(pkg)) {
+      entries.set(pkg, false);
+    }
+  }
+  if (entries.size === 0) return [];
   const lines = ['allowBuilds:'];
-  for (const pkg of uniqueSorted) {
-    lines.push(`  ${formatYamlKey(pkg)}: true`);
+  for (const pkg of Array.from(entries.keys()).toSorted()) {
+    lines.push(`  ${formatYamlKey(pkg)}: ${entries.get(pkg)}`);
   }
   return lines;
 }
 
-export function buildStandaloneAllowBuildsYaml(allowedBuilds: readonly string[]): string {
-  return `${buildAllowBuildsLines(allowedBuilds).join('\n')}\n`;
+export function buildStandaloneAllowBuildsYaml(
+  allowedBuilds: readonly string[],
+  deniedBuilds: readonly string[] = []
+): string {
+  return `${buildAllowBuildsLines(allowedBuilds, deniedBuilds).join('\n')}\n`;
 }
 
 export function buildWorkspaceYaml(
   catalog: Record<string, string>,
-  allowedBuilds: readonly string[] = []
+  allowedBuilds: readonly string[] = [],
+  deniedBuilds: readonly string[] = []
 ): string {
   const lines = ['packages:', "  - 'apps/*'", "  - 'packages/*'", '', 'catalog:'];
   for (const pkg of Object.keys(catalog).toSorted()) {
     const version = catalog[pkg];
     lines.push(`  ${formatYamlKey(pkg)}: ${version}`);
   }
-  const allowBuildsLines = buildAllowBuildsLines(allowedBuilds);
+  const allowBuildsLines = buildAllowBuildsLines(allowedBuilds, deniedBuilds);
   if (allowBuildsLines.length > 0) {
     lines.push('', ...allowBuildsLines);
   }
