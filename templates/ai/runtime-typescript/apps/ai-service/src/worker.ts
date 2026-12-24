@@ -48,7 +48,8 @@ async function main(): Promise<void> {
       }
       try {
         if (job.data.jobType === 'document.delete') {
-          const docId = String(job.data.payloadRef.documentId ?? '');
+          const rawDocId = job.data.payloadRef.documentId;
+          const docId = typeof rawDocId === 'string' ? rawDocId : '';
           const result = await executeDocumentDeletionSaga({
             operationalDb,
             vectorDb,

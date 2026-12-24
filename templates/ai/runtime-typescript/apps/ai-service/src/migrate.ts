@@ -55,7 +55,11 @@ async function migratePostgresOperational(migrationUrl: string): Promise<void> {
                         fields: [],
                       });
                     }
-                    return Reflect.apply(cTarget.query, cTarget, args);
+                    const origQuery: unknown = Reflect.get(cTarget, cProp, cReceiver);
+                    if (typeof origQuery !== 'function') {
+                      return origQuery;
+                    }
+                    return Reflect.apply(origQuery, cTarget, args);
                   };
                 }
                 const val: unknown = Reflect.get(cTarget, cProp, cReceiver);
