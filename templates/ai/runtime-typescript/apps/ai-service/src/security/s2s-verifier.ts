@@ -65,9 +65,7 @@ export interface VerifyS2sOptions {
   nowMs?: number;
 }
 
-export async function verifyS2sRequest(
-  opts: VerifyS2sOptions
-): Promise<AuthenticatedS2sContext> {
+export async function verifyS2sRequest(opts: VerifyS2sOptions): Promise<AuthenticatedS2sContext> {
   const nowMs = opts.nowMs ?? Date.now();
   const nowSec = Math.floor(nowMs / 1000);
 

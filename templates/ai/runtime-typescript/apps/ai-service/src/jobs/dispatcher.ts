@@ -68,7 +68,9 @@ export async function runOutboxDispatchTick(
         terminal,
         nextAttemptAt: new Date(Date.now() + backoffMs),
         errorCode: isOom ? 'REDIS_OOM' : 'DISPATCH_ERROR',
-        errorSanitized: isOom ? 'AI Redis memory limit reached (noeviction)' : 'Queue publish failed',
+        errorSanitized: isOom
+          ? 'AI Redis memory limit reached (noeviction)'
+          : 'Queue publish failed',
       });
       logJson(terminal ? 'error' : 'warn', 'outbox_dispatch_failed', {
         outboxId: row.id,

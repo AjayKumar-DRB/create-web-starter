@@ -22,13 +22,13 @@ export class PostgresVectorDb implements VectorDb {
 
   async healthCheck(): Promise<void> {
     await this.pool.query('SELECT 1 FROM ai_vec.__ai_vec_migrations LIMIT 1');
-    await this.pool.query(
-      `SELECT extname FROM pg_extension WHERE extname = 'vector'`
-    ).then((res) => {
-      if ((res.rowCount ?? 0) === 0) {
-        throw new Error('pgvector extension is not installed');
-      }
-    });
+    await this.pool
+      .query(`SELECT extname FROM pg_extension WHERE extname = 'vector'`)
+      .then((res) => {
+        if ((res.rowCount ?? 0) === 0) {
+          throw new Error('pgvector extension is not installed');
+        }
+      });
   }
 
   async close(): Promise<void> {

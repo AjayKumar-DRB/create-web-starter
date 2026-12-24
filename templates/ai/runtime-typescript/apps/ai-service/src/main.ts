@@ -1,4 +1,9 @@
-import { KMSClient, DecapsulateCommand, DescribeKeyCommand, EncapsulateCommand } from '@aws-sdk/client-kms';
+import {
+  KMSClient,
+  DecapsulateCommand,
+  DescribeKeyCommand,
+  EncapsulateCommand,
+} from '@aws-sdk/client-kms';
 import { Redis } from 'ioredis';
 import { AI_CONFIG } from './ai.config.js';
 import { buildAiApp } from './app.js';

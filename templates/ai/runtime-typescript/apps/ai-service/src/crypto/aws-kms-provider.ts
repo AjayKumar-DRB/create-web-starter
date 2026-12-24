@@ -27,10 +27,7 @@ export interface AwsKmsMlKemClient {
       KeyUsage?: string;
     };
   }>;
-  encapsulate(input: {
-    KeyId: string;
-    EncapsulationAlgorithm: 'ML_KEM';
-  }): Promise<{
+  encapsulate(input: { KeyId: string; EncapsulationAlgorithm: 'ML_KEM' }): Promise<{
     KeyId?: string;
     SharedSecret?: Uint8Array;
     SharedSecretCiphertextBlob?: Uint8Array;

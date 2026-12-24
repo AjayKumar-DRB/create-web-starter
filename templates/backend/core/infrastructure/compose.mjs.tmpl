@@ -20,8 +20,8 @@ if (!fs.existsSync(expectedEnvPath)) {
     ].join('\n')
   );
   process.exit(1);
-}
-{{#if HAS_AI}}
+}{{#if HAS_AI}}
+
 const isSeparateAi = '{{PROJECT_STRUCTURE}}' === 'separate';
 if (isSeparateAi) {
   const aiEnvPath = path.resolve(projectRoot, 'ai-service/.env');
@@ -36,8 +36,7 @@ if (isSeparateAi) {
     );
     process.exit(1);
   }
-}
-{{/if}}
+}{{/if}}
 
 const args = process.argv.slice(2);
 const composeArgs =

@@ -42,7 +42,10 @@ export function parseAndValidateKeypairFile(rawJson: string): ParsedLocalKeypair
   }
 
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new ByokCryptoError('BYOK_DECRYPTION_FAILED', 'ML-KEM keypair file must be a JSON object');
+    throw new ByokCryptoError(
+      'BYOK_DECRYPTION_FAILED',
+      'ML-KEM keypair file must be a JSON object'
+    );
   }
   const obj = parsed as Partial<LocalMlKemKeypairFile>;
   if (obj.format !== KEYPAIR_FORMAT_V1) {

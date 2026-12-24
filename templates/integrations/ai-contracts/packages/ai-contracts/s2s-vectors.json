@@ -18,10 +18,7 @@
         "userId": "usr_alpha",
         "workspaceId": "ws_user_usr_alpha",
         "workspaceRole": "WORKSPACE_ADMIN",
-        "permissions": [
-          "ai.data.delete",
-          "ai.credentials.manage"
-        ],
+        "permissions": ["ai.data.delete", "ai.credentials.manage"],
         "rawBody": ""
       },
       "expected": {
@@ -69,9 +66,7 @@
         "userId": "usr_gamma",
         "workspaceId": "ws_user_usr_gamma",
         "workspaceRole": "WORKSPACE_ADMIN",
-        "permissions": [
-          "ai.credentials.manage"
-        ],
+        "permissions": ["ai.credentials.manage"],
         "rawBody": ""
       },
       "expected": {
@@ -95,10 +90,7 @@
         "userId": "usr_delta",
         "workspaceId": "ws_user_usr_delta",
         "workspaceRole": "WORKSPACE_ADMIN",
-        "permissions": [
-          "ai.credentials.manage",
-          "ai.credentials.manage"
-        ],
+        "permissions": ["ai.credentials.manage", "ai.credentials.manage"],
         "rawBody": ""
       },
       "expected": {

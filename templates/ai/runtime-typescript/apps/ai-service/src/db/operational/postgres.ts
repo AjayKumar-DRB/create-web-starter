@@ -568,7 +568,8 @@ export class PostgresOperationalDb implements OperationalDb {
         typeof r.external_idempotency_key === 'string' ? r.external_idempotency_key : null,
       attemptCount: Number(r.attempt_count),
       outputRef: (r.output_ref as Record<string, unknown> | null) ?? null,
-      lastErrorSanitized: typeof r.last_error_sanitized === 'string' ? r.last_error_sanitized : null,
+      lastErrorSanitized:
+        typeof r.last_error_sanitized === 'string' ? r.last_error_sanitized : null,
       updatedAt: r.updated_at as Date,
     };
   }

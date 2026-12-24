@@ -22,10 +22,7 @@ import { assertNoSecretsInJobPayload } from './jobs/types.js';
 import { buildCredentialProbeConfig, keyHintFromApiKey } from './lifecycle/service.js';
 import { logJson } from './observability/logger.js';
 import { assertProviderCapability, assertProviderEnabled } from './providers/catalog.js';
-import {
-  type RedisCacheLike,
-  discoverProviderModels,
-} from './providers/model-discovery.js';
+import { type RedisCacheLike, discoverProviderModels } from './providers/model-discovery.js';
 import { retrieveWorkspaceContext } from './rag/retriever.js';
 import { AiServiceError, mapErrorToEnvelope } from './security/errors.js';
 import type { S2sKeyRing } from './security/s2s-keyring.js';

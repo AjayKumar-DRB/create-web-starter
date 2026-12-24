@@ -56,10 +56,7 @@ export class PersonalWorkspaceResolver implements WorkspaceContextResolver {
   }
 }
 
-export function assertBridgePermission(
-  ctx: WorkspaceContext,
-  requiredPermission: string
-): void {
+export function assertBridgePermission(ctx: WorkspaceContext, requiredPermission: string): void {
   if (!ctx.permissions.includes(requiredPermission)) {
     throw new ForbiddenError(`Missing required workspace permission: ${requiredPermission}`);
   }

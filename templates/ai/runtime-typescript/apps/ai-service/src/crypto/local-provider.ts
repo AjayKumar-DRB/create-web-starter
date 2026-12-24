@@ -1,9 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import {
-  type ParsedLocalKeypair,
-  parseAndValidateKeypairFile,
-} from './keyfile-format.js';
+import { type ParsedLocalKeypair, parseAndValidateKeypairFile } from './keyfile-format.js';
 import {
   ByokCryptoError,
   type EncapsulationResult,
@@ -47,7 +44,10 @@ export class LocalFileMlKemKeyProvider implements MlKemKeyProvider {
       );
     }
     if (options.keyFiles.length === 0) {
-      throw new ByokCryptoError('BYOK_DECRYPTION_FAILED', 'At least one ML-KEM keyfile is required');
+      throw new ByokCryptoError(
+        'BYOK_DECRYPTION_FAILED',
+        'At least one ML-KEM keyfile is required'
+      );
     }
 
     for (const filePath of options.keyFiles) {
@@ -92,7 +92,10 @@ export class LocalFileMlKemKeyProvider implements MlKemKeyProvider {
       ciphertext.byteLength !== ML_KEM_768_CIPHERTEXT_BYTES ||
       sharedKey.byteLength !== ML_KEM_768_SHARED_SECRET_BYTES
     ) {
-      throw new ByokCryptoError('BYOK_DECRYPTION_FAILED', 'Unexpected ML-KEM encapsulate output size');
+      throw new ByokCryptoError(
+        'BYOK_DECRYPTION_FAILED',
+        'Unexpected ML-KEM encapsulate output size'
+      );
     }
     return {
       kemKeyId: id,

@@ -48,7 +48,11 @@ export function chunkDocumentText(params: {
   while (start < clean.length) {
     const end = Math.min(clean.length, start + chunkSize);
     const content = clean.slice(start, end);
-    const chunkHash = crypto.createHash('sha256').update(`${params.documentId}:${idx}:${content}`).digest('hex').slice(0, 16);
+    const chunkHash = crypto
+      .createHash('sha256')
+      .update(`${params.documentId}:${idx}:${content}`)
+      .digest('hex')
+      .slice(0, 16);
     chunks.push({
       id: `chk_${chunkHash}`,
       workspaceId: params.workspaceId,

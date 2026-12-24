@@ -48,7 +48,12 @@ afterEach(async () => {
 });
 
 function makeKeyRingJson(
-  entries: Array<{ keyId: string; keyVersion: number; secret: Buffer; status: 'active' | 'verify_only' | 'retired' }>
+  entries: Array<{
+    keyId: string;
+    keyVersion: number;
+    secret: Buffer;
+    status: 'active' | 'verify_only' | 'retired';
+  }>
 ): string {
   return JSON.stringify({
     format: 'cws-s2s-keys-v1',
@@ -82,7 +87,10 @@ function signS2sHeaders(params: {
   const userId = params.userId ?? 'usr_alice';
   const workspaceId = params.workspaceId ?? 'ws_user_usr_alice';
   const workspaceRole: WorkspaceRole = params.workspaceRole ?? 'WORKSPACE_ADMIN';
-  const permissions = params.permissions ?? [AI_PERMISSIONS.CREDENTIALS_MANAGE, AI_PERMISSIONS.DATA_DELETE];
+  const permissions = params.permissions ?? [
+    AI_PERMISSIONS.CREDENTIALS_MANAGE,
+    AI_PERMISSIONS.DATA_DELETE,
+  ];
   const bodySha256Hex = crypto.createHash('sha256').update(params.rawBody, 'utf8').digest('hex');
   const canonical = buildS2sCanonicalBytes({
     keyId: params.keyId,
@@ -279,7 +287,11 @@ function createInMemoryOperationalDb(): OperationalDb & {
       }
       return 'busy_or_missing' as const;
     },
-    async updateJobStatus(params: { jobId: string; status: JobRecord['status']; progress?: number | null }) {
+    async updateJobStatus(params: {
+      jobId: string;
+      status: JobRecord['status'];
+      progress?: number | null;
+    }) {
       const job = jobs.get(params.jobId);
       if (job) {
         job.status = params.status;
@@ -334,7 +346,9 @@ function createInMemoryOperationalDb(): OperationalDb & {
       return 0;
     },
     async getOutboxLagCount() {
-      return Array.from(outbox.values()).filter((o) => o.status === 'pending' || o.status === 'leased').length;
+      return Array.from(outbox.values()).filter(
+        (o) => o.status === 'pending' || o.status === 'leased'
+      ).length;
     },
     async getJobStep(jobId: string, stepKey: string) {
       return steps.get(`${jobId}:${stepKey}`) ?? null;
@@ -616,7 +630,12 @@ describe('Phase 3 TypeScript AI Service', () => {
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     const port = Number(new URL(address).port);
 
-    const rawHttpRequest = (method: string, rawPath: string, headers: Record<string, string>, body = '') =>
+    const rawHttpRequest = (
+      method: string,
+      rawPath: string,
+      headers: Record<string, string>,
+      body = ''
+    ) =>
       new Promise<{ status: number; body: string }>((resolve, reject) => {
         const req = http.request(
           {
@@ -626,13 +645,20 @@ describe('Phase 3 TypeScript AI Service', () => {
             path: rawPath,
             headers: {
               ...headers,
-              ...(body ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : {}),
+              ...(body
+                ? {
+                    'content-type': 'application/json',
+                    'content-length': String(Buffer.byteLength(body)),
+                  }
+                : {}),
             },
           },
           (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (c: Buffer) => chunks.push(c));
-            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+            res.on('end', () =>
+              resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+            );
           }
         );
         req.on('error', reject);
@@ -651,7 +677,15 @@ describe('Phase 3 TypeScript AI Service', () => {
       const dotRes = await rawHttpRequest(
         'GET',
         dotTarget,
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'GET', rawRequestTarget: dotTarget, rawBody: '', permissions: [] })
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'GET',
+          rawRequestTarget: dotTarget,
+          rawBody: '',
+          permissions: [],
+        })
       );
       expect(dotRes.status).toBe(404); // authenticated & passed target validation!
 
@@ -665,7 +699,15 @@ describe('Phase 3 TypeScript AI Service', () => {
       const noPerm = await rawHttpRequest(
         'GET',
         '/v1/credentials',
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'GET', rawRequestTarget: '/v1/credentials', rawBody: '', permissions: [AI_PERMISSIONS.DATA_DELETE] })
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'GET',
+          rawRequestTarget: '/v1/credentials',
+          rawBody: '',
+          permissions: [AI_PERMISSIONS.DATA_DELETE],
+        })
       );
       expect(noPerm.status).toBe(403);
 
@@ -674,7 +716,15 @@ describe('Phase 3 TypeScript AI Service', () => {
       const putRes = await rawHttpRequest(
         'PUT',
         '/v1/credentials/openai',
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'PUT', rawRequestTarget: '/v1/credentials/openai', rawBody: putBody, permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE] }),
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'PUT',
+          rawRequestTarget: '/v1/credentials/openai',
+          rawBody: putBody,
+          permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE],
+        }),
         putBody
       );
       expect(putRes.status).toBe(200);
@@ -684,7 +734,15 @@ describe('Phase 3 TypeScript AI Service', () => {
       const delRes = await rawHttpRequest(
         'DELETE',
         '/v1/credentials/openai',
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'DELETE', rawRequestTarget: '/v1/credentials/openai', rawBody: '', permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE] })
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'DELETE',
+          rawRequestTarget: '/v1/credentials/openai',
+          rawBody: '',
+          permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE],
+        })
       );
       expect(delRes.status).toBe(200);
       expect(JSON.parse(delRes.body).status).toBe('deleted');
@@ -694,14 +752,30 @@ describe('Phase 3 TypeScript AI Service', () => {
       const purgeDenied = await rawHttpRequest(
         'DELETE',
         '/v1/workspaces/ws_user_usr_alice/data',
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'DELETE', rawRequestTarget: '/v1/workspaces/ws_user_usr_alice/data', rawBody: '', permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE] })
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'DELETE',
+          rawRequestTarget: '/v1/workspaces/ws_user_usr_alice/data',
+          rawBody: '',
+          permissions: [AI_PERMISSIONS.CREDENTIALS_MANAGE],
+        })
       );
       expect(purgeDenied.status).toBe(403);
 
       const purgeAllowed = await rawHttpRequest(
         'DELETE',
         '/v1/workspaces/ws_user_usr_alice/data',
-        signS2sHeaders({ keyId: 'k1', keyVersion: 1, secret, method: 'DELETE', rawRequestTarget: '/v1/workspaces/ws_user_usr_alice/data', rawBody: '', permissions: [AI_PERMISSIONS.DATA_DELETE] })
+        signS2sHeaders({
+          keyId: 'k1',
+          keyVersion: 1,
+          secret,
+          method: 'DELETE',
+          rawRequestTarget: '/v1/workspaces/ws_user_usr_alice/data',
+          rawBody: '',
+          permissions: [AI_PERMISSIONS.DATA_DELETE],
+        })
       );
       expect(purgeAllowed.status).toBe(202);
     } finally {
@@ -804,7 +878,13 @@ describe('Phase 3 TypeScript AI Service', () => {
 
   it('enforces provider capabilities, model discovery pagination, chunking, and storage traversal protection', async () => {
     expect(() => assertProviderCapability('anthropic', 'embeddings')).toThrow(/does not support/);
-    expect(() => validateUploadMetadata({ mimeType: 'application/x-msdownload', sizeBytes: 10, maxUploadBytes: 100 })).toThrow();
+    expect(() =>
+      validateUploadMetadata({
+        mimeType: 'application/x-msdownload',
+        sizeBytes: 10,
+        maxUploadBytes: 100,
+      })
+    ).toThrow();
 
     const chunks = chunkDocumentText({
       workspaceId: 'ws_1',
@@ -827,7 +907,9 @@ describe('Phase 3 TypeScript AI Service', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            data: [{ id: 'claude-a', display_name: 'Claude A', created_at: '2026-01-01T00:00:00Z' }],
+            data: [
+              { id: 'claude-a', display_name: 'Claude A', created_at: '2026-01-01T00:00:00Z' },
+            ],
             has_more: true,
             last_id: 'claude-a',
           }),
@@ -837,7 +919,9 @@ describe('Phase 3 TypeScript AI Service', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            data: [{ id: 'claude-b', display_name: 'Claude B', created_at: '2026-02-01T00:00:00Z' }],
+            data: [
+              { id: 'claude-b', display_name: 'Claude B', created_at: '2026-02-01T00:00:00Z' },
+            ],
             has_more: false,
             last_id: 'claude-b',
           }),

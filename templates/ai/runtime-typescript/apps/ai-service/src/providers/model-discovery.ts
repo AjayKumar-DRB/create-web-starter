@@ -69,7 +69,12 @@ async function fetchJsonWithTimeout(
   } catch (err) {
     if (err instanceof AiServiceError) throw err;
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new AiServiceError(504, 'UPSTREAM_TIMEOUT', 'Provider model discovery timed out.', true);
+      throw new AiServiceError(
+        504,
+        'UPSTREAM_TIMEOUT',
+        'Provider model discovery timed out.',
+        true
+      );
     }
     throw new AiServiceError(503, 'SERVICE_UNAVAILABLE', 'Provider request failed.', true, {
       cause: err,
@@ -124,7 +129,10 @@ export async function discoverProviderModels(
         id,
         displayName: id,
         capabilities: isEmbed ? ['embeddings'] : ['chat', 'streaming', 'tool_use'],
-        createdAt: typeof item.created === 'number' ? new Date(item.created * 1000).toISOString() : undefined,
+        createdAt:
+          typeof item.created === 'number'
+            ? new Date(item.created * 1000).toISOString()
+            : undefined,
       };
     });
   } else if (params.provider === 'anthropic') {
@@ -190,7 +198,12 @@ export async function discoverProviderModels(
 
   if (params.cache) {
     try {
-      await params.cache.set(cacheKey, JSON.stringify(normalized), 'EX', params.cacheTtlSeconds ?? 900);
+      await params.cache.set(
+        cacheKey,
+        JSON.stringify(normalized),
+        'EX',
+        params.cacheTtlSeconds ?? 900
+      );
     } catch {
       // Cache write failure degrades gracefully.
     }

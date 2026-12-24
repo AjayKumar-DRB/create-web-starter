@@ -106,24 +106,40 @@ async function migrateMongoOperational(migrationUrl: string): Promise<void> {
   try {
     await client.connect();
     const db = client.db();
-    await db.collection('provider_credentials').createIndex({ workspaceId: 1, provider: 1 }, { unique: true });
-    await db.collection('s2s_replay_nonces').createIndex({ keyId: 1, keyVersion: 1, nonce: 1 }, { unique: true });
-    await db.collection('s2s_replay_nonces').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-    await db.collection('jobs').createIndex({ workspaceId: 1, idempotencyKey: 1 }, { unique: true });
+    await db
+      .collection('provider_credentials')
+      .createIndex({ workspaceId: 1, provider: 1 }, { unique: true });
+    await db
+      .collection('s2s_replay_nonces')
+      .createIndex({ keyId: 1, keyVersion: 1, nonce: 1 }, { unique: true });
+    await db
+      .collection('s2s_replay_nonces')
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await db
+      .collection('jobs')
+      .createIndex({ workspaceId: 1, idempotencyKey: 1 }, { unique: true });
     await db.collection('jobs').createIndex({ status: 1, outboxConfirmed: 1, createdAt: 1 });
     await db.collection('job_outbox').createIndex({ jobId: 1 }, { unique: true });
     await db.collection('job_outbox').createIndex({ status: 1, nextAttemptAt: 1 });
     await db.collection('job_steps').createIndex({ jobId: 1, stepKey: 1 }, { unique: true });
-    await db.collection('documents').createIndex({ workspaceId: 1, contentHash: 1 }, { unique: true });
-    await db.collection('document_chunks').createIndex({ workspaceId: 1, documentId: 1, chunkIndex: 1 }, { unique: true });
+    await db
+      .collection('documents')
+      .createIndex({ workspaceId: 1, contentHash: 1 }, { unique: true });
+    await db
+      .collection('document_chunks')
+      .createIndex({ workspaceId: 1, documentId: 1, chunkIndex: 1 }, { unique: true });
     await db.collection('conversations').createIndex({ workspaceId: 1, userId: 1, updatedAt: -1 });
-    await db.collection('messages').createIndex({ workspaceId: 1, conversationId: 1, createdAt: 1 });
+    await db
+      .collection('messages')
+      .createIndex({ workspaceId: 1, conversationId: 1, createdAt: 1 });
     await db.collection('usage_events').createIndex({ workspaceId: 1, createdAt: -1 });
-    await db.collection('ai_op_migrations').updateOne(
-      { _id: '0001_initial_ai_op' as never },
-      { $setOnInsert: { version: '0001_initial_ai_op', appliedAt: new Date() } },
-      { upsert: true }
-    );
+    await db
+      .collection('ai_op_migrations')
+      .updateOne(
+        { _id: '0001_initial_ai_op' as never },
+        { $setOnInsert: { version: '0001_initial_ai_op', appliedAt: new Date() } },
+        { upsert: true }
+      );
     logJson('info', 'ai_op_mongodb_migrated', { version: '0001_initial_ai_op' });
   } finally {
     await client.close();
@@ -136,11 +152,13 @@ async function migrateMongoVector(migrationUrl: string): Promise<void> {
     await client.connect();
     const db = client.db();
     await db.collection('vector_indexes').createIndex({ indexVersion: -1 });
-    await db.collection('ai_vec_migrations').updateOne(
-      { _id: '0001_initial_ai_vec' as never },
-      { $setOnInsert: { version: '0001_initial_ai_vec', appliedAt: new Date() } },
-      { upsert: true }
-    );
+    await db
+      .collection('ai_vec_migrations')
+      .updateOne(
+        { _id: '0001_initial_ai_vec' as never },
+        { $setOnInsert: { version: '0001_initial_ai_vec', appliedAt: new Date() } },
+        { upsert: true }
+      );
     logJson('info', 'ai_vec_mongodb_migrated', { version: '0001_initial_ai_vec' });
   } finally {
     await client.close();

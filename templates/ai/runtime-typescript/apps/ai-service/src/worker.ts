@@ -1,4 +1,9 @@
-import { MongoOperationalDb, MongoVectorDb, PostgresOperationalDb, PostgresVectorDb } from './db/index.js';
+import {
+  MongoOperationalDb,
+  MongoVectorDb,
+  PostgresOperationalDb,
+  PostgresVectorDb,
+} from './db/index.js';
 import {
   BullMqPublisher,
   createBullMqRedisConnection,
@@ -102,9 +107,12 @@ async function main(): Promise<void> {
     });
   }, settings.outboxPollIntervalMs);
 
-  const retentionTimer = setInterval(() => {
-    void runRetentionCleanup(operationalDb).catch(() => {});
-  }, 60 * 60 * 1000);
+  const retentionTimer = setInterval(
+    () => {
+      void runRetentionCleanup(operationalDb).catch(() => {});
+    },
+    60 * 60 * 1000
+  );
 
   const shutdown = async () => {
     logJson('info', 'ai_worker_shutting_down');

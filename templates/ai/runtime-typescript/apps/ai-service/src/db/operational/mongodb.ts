@@ -118,12 +118,19 @@ export class MongoOperationalDb implements OperationalDb {
   }
 
   async getAuthoritativeCredentialMeta(workspaceId: string, provider: AiProviderId) {
-    const doc = await this.db
-      .collection('provider_credentials')
-      .findOne(
-        { workspaceId, provider },
-        { projection: { _id: 1, workspaceId: 1, provider: 1, status: 1, credentialVersion: 1, kemKeyVersion: 1 } }
-      );
+    const doc = await this.db.collection('provider_credentials').findOne(
+      { workspaceId, provider },
+      {
+        projection: {
+          _id: 1,
+          workspaceId: 1,
+          provider: 1,
+          status: 1,
+          credentialVersion: 1,
+          kemKeyVersion: 1,
+        },
+      }
+    );
     if (!doc) return null;
     return {
       id: String(doc._id),
@@ -233,11 +240,13 @@ export class MongoOperationalDb implements OperationalDb {
 
   async upsertModelSettings(settings: Omit<ModelSettingsRecord, 'updatedAt'>) {
     const updatedAt = new Date();
-    await this.db.collection('model_settings').updateOne(
-      { _id: settings.workspaceId as never },
-      { $set: { ...settings, updatedAt } },
-      { upsert: true }
-    );
+    await this.db
+      .collection('model_settings')
+      .updateOne(
+        { _id: settings.workspaceId as never },
+        { $set: { ...settings, updatedAt } },
+        { upsert: true }
+      );
     return { ...settings, updatedAt };
   }
 
@@ -299,7 +308,10 @@ export class MongoOperationalDb implements OperationalDb {
             deduplicated = true;
             const existingJob = await this.db
               .collection('jobs')
-              .findOne({ workspaceId: input.workspaceId, idempotencyKey: input.idempotencyKey }, { session });
+              .findOne(
+                { workspaceId: input.workspaceId, idempotencyKey: input.idempotencyKey },
+                { session }
+              );
             finalJob = existingJob as unknown as JobRecord;
             const existingOutbox = await this.db
               .collection('job_outbox')
@@ -321,9 +333,10 @@ export class MongoOperationalDb implements OperationalDb {
       await this.db.collection('jobs').insertOne(jobDoc);
     } catch (err) {
       if (!isDuplicateKeyError(err)) throw err;
-      const existingJob = (await this.db
-        .collection('jobs')
-        .findOne({ workspaceId: input.workspaceId, idempotencyKey: input.idempotencyKey })) as unknown as JobRecord;
+      const existingJob = (await this.db.collection('jobs').findOne({
+        workspaceId: input.workspaceId,
+        idempotencyKey: input.idempotencyKey,
+      })) as unknown as JobRecord;
       const existingOutbox = (await this.db
         .collection('job_outbox')
         .findOne({ jobId: existingJob.id })) as unknown as JobOutboxRecord;
@@ -335,15 +348,13 @@ export class MongoOperationalDb implements OperationalDb {
     } catch (err) {
       if (!isDuplicateKeyError(err)) throw err;
     }
-    await this.db
-      .collection('jobs')
-      .updateOne(
-        { _id: input.jobId as never },
-        {
-          $set: { outboxConfirmed: true, updatedAt: new Date() },
-          $unset: { pendingPayloadRef: '', pendingQueueName: '', pendingMaxAttempts: '' },
-        }
-      );
+    await this.db.collection('jobs').updateOne(
+      { _id: input.jobId as never },
+      {
+        $set: { outboxConfirmed: true, updatedAt: new Date() },
+        $unset: { pendingPayloadRef: '', pendingQueueName: '', pendingMaxAttempts: '' },
+      }
+    );
     return {
       job: { ...(jobDoc as unknown as JobRecord), outboxConfirmed: true },
       outbox: outboxDoc as unknown as JobOutboxRecord,
@@ -386,15 +397,13 @@ export class MongoOperationalDb implements OperationalDb {
       } catch (err) {
         if (!isDuplicateKeyError(err)) throw err;
       }
-      await this.db
-        .collection('jobs')
-        .updateOne(
-          { _id: j._id },
-          {
-            $set: { outboxConfirmed: true, updatedAt: now },
-            $unset: { pendingPayloadRef: '', pendingQueueName: '', pendingMaxAttempts: '' },
-          }
-        );
+      await this.db.collection('jobs').updateOne(
+        { _id: j._id },
+        {
+          $set: { outboxConfirmed: true, updatedAt: now },
+          $unset: { pendingPayloadRef: '', pendingQueueName: '', pendingMaxAttempts: '' },
+        }
+      );
       repaired += 1;
     }
     return repaired;
@@ -417,13 +426,17 @@ export class MongoOperationalDb implements OperationalDb {
   }
 
   async claimJobForWorker(jobId: string) {
-    const res = await this.db.collection('jobs').findOneAndUpdate(
-      { id: jobId, status: { $in: ['queued', 'failed'] } },
-      { $set: { status: 'running', updatedAt: new Date() } },
-      { returnDocument: 'after' }
-    );
+    const res = await this.db
+      .collection('jobs')
+      .findOneAndUpdate(
+        { id: jobId, status: { $in: ['queued', 'failed'] } },
+        { $set: { status: 'running', updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      );
     if (res) return 'claimed';
-    const existing = await this.db.collection('jobs').findOne({ id: jobId }, { projection: { status: 1 } });
+    const existing = await this.db
+      .collection('jobs')
+      .findOne({ id: jobId }, { projection: { status: 1 } });
     if (existing?.status === 'completed') return 'already_completed';
     return 'busy_or_missing';
   }
@@ -440,7 +453,11 @@ export class MongoOperationalDb implements OperationalDb {
     if (params.progress !== undefined) set.progress = params.progress;
     if (params.resultRef !== undefined) set.resultRef = params.resultRef;
     if (params.lastErrorSanitized !== undefined) set.lastErrorSanitized = params.lastErrorSanitized;
-    if (params.status === 'completed' || params.status === 'failed' || params.status === 'cancelled') {
+    if (
+      params.status === 'completed' ||
+      params.status === 'failed' ||
+      params.status === 'cancelled'
+    ) {
       set.completedAt = now;
     }
     await this.db.collection('jobs').updateOne({ id: params.jobId }, { $set: set });
@@ -516,7 +533,9 @@ export class MongoOperationalDb implements OperationalDb {
   }
 
   async getOutboxLagCount(): Promise<number> {
-    return this.db.collection('job_outbox').countDocuments({ status: { $in: ['pending', 'leased'] } });
+    return this.db
+      .collection('job_outbox')
+      .countDocuments({ status: { $in: ['pending', 'leased'] } });
   }
 
   async getJobStep(jobId: string, stepKey: string): Promise<JobStepRecord | null> {
@@ -525,11 +544,13 @@ export class MongoOperationalDb implements OperationalDb {
   }
 
   async upsertJobStep(step: Omit<JobStepRecord, 'updatedAt'>) {
-    await this.db.collection('job_steps').updateOne(
-      { jobId: step.jobId, stepKey: step.stepKey },
-      { $set: { ...step, updatedAt: new Date() } },
-      { upsert: true }
-    );
+    await this.db
+      .collection('job_steps')
+      .updateOne(
+        { jobId: step.jobId, stepKey: step.stepKey },
+        { $set: { ...step, updatedAt: new Date() } },
+        { upsert: true }
+      );
   }
 
   async createDocument(doc: Omit<DocumentRecord, 'createdAt' | 'updatedAt'>) {
@@ -551,18 +572,22 @@ export class MongoOperationalDb implements OperationalDb {
   }
 
   async deleteDocumentCascade(workspaceId: string, documentId: string): Promise<string | null> {
-    const doc = await this.db.collection('documents').findOneAndDelete({ workspaceId, id: documentId });
+    const doc = await this.db
+      .collection('documents')
+      .findOneAndDelete({ workspaceId, id: documentId });
     await this.db.collection('document_chunks').deleteMany({ workspaceId, documentId });
     return doc && typeof doc.storageKey === 'string' ? doc.storageKey : null;
   }
 
   async saveDocumentChunks(chunks: DocumentChunkRecord[]) {
     for (const c of chunks) {
-      await this.db.collection('document_chunks').updateOne(
-        { workspaceId: c.workspaceId, documentId: c.documentId, chunkIndex: c.chunkIndex },
-        { $set: { ...c, _id: c.id as never } },
-        { upsert: true }
-      );
+      await this.db
+        .collection('document_chunks')
+        .updateOne(
+          { workspaceId: c.workspaceId, documentId: c.documentId, chunkIndex: c.chunkIndex },
+          { $set: { ...c, _id: c.id as never } },
+          { upsert: true }
+        );
     }
   }
 
@@ -578,11 +603,13 @@ export class MongoOperationalDb implements OperationalDb {
 
   async ensureConversation(conv: Omit<ConversationRecord, 'createdAt' | 'updatedAt'>) {
     const now = new Date();
-    await this.db.collection('conversations').updateOne(
-      { _id: conv.id as never },
-      { $setOnInsert: { ...conv, createdAt: now, updatedAt: now } },
-      { upsert: true }
-    );
+    await this.db
+      .collection('conversations')
+      .updateOne(
+        { _id: conv.id as never },
+        { $setOnInsert: { ...conv, createdAt: now, updatedAt: now } },
+        { upsert: true }
+      );
   }
 
   async appendMessage(msg: Omit<MessageRecord, 'createdAt'>) {
@@ -647,7 +674,10 @@ export class MongoOperationalDb implements OperationalDb {
     const outbox = await this.db.collection('job_outbox').deleteMany({
       $or: [
         { status: 'dispatched', dispatchedAt: { $lt: new Date(now.getTime() - 7 * 86_400_000) } },
-        { status: 'failed_terminal', updatedAt: { $lt: new Date(now.getTime() - 30 * 86_400_000) } },
+        {
+          status: 'failed_terminal',
+          updatedAt: { $lt: new Date(now.getTime() - 30 * 86_400_000) },
+        },
       ],
     });
     const jobs = await this.db.collection('jobs').deleteMany({

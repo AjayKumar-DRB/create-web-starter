@@ -40,10 +40,10 @@ export class AppModule {
     oauthOptions?: OAuthServiceOptions{{/if}}{{#if HAS_AI}},
     aiOptions?: AiBridgeModuleOptions{{/if}}
   ): DynamicModule {
-    {{#if HAS_AI}}const enableAiBridge = Boolean(
+{{#if HAS_AI}}    const enableAiBridge = Boolean(
       aiOptions?.aiClient || process.env.AI_S2S_KEYS_JSON || process.env.AI_S2S_KEYS_FILE
-    );{{/if}}
-    return {
+    );
+{{/if}}    return {
       module: AppModule,
       controllers: [
         AuthController,{{#if HAS_OAUTH}}
